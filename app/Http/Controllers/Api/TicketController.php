@@ -33,6 +33,15 @@ class TicketController extends Controller
         return response()->json(TicketResource::collection($query->limit(200)->get()));
     }
 
+    // GET /api/v1/tickets/resumen-conductor — Consultar cupo y límites diarios
+    public function resumenConductor(): JsonResponse
+    {
+        $user = auth()->user();
+        $resumen = $this->ticketService->obtenerResumenConductorHoy($user);
+
+        return response()->json($resumen);
+    }
+
     // POST /api/v1/tickets — Vender pasaje (simplificado: origen/destino
     // libres desde el catálogo de Lugares, sin viaje ni asiento obligatorios)
     public function store(Request $request): JsonResponse
@@ -61,6 +70,8 @@ class TicketController extends Controller
         try {
             $ticket = $this->ticketService->create($validated);
             return response()->json(new TicketResource($ticket), 201);
+        } catch (\DomainException $e) {
+            return response()->json(['error' => $e->getMessage()], 422);
         } catch (\Exception $e) {
             return response()->json(['error' => 'Error al crear ticket: ' . $e->getMessage()], 500);
         }

@@ -70,6 +70,7 @@ Route::prefix('v1')->middleware('auth:sanctum')->group(function () {
 
     // Pasajes
     Route::get('tickets', [TicketController::class, 'index']);
+    Route::get('tickets/resumen-conductor', [TicketController::class, 'resumenConductor']);
     Route::post('tickets', [TicketController::class, 'store']);
     Route::get('tickets/{ticket}', [TicketController::class, 'show']);
     Route::get('tickets/{ticket}/pdf', [TicketController::class, 'pdf']);
