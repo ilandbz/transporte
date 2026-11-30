@@ -40,12 +40,27 @@ class ConsultaController extends Controller
     // GET /api/v1/consulta/ruc/{ruc}
     public function ruc(string $ruc): JsonResponse
     {
+        $cliente = Client::where('documento', $ruc)->first();
+        if ($cliente) {
+            return response()->json([
+                'encontrado' => true,
+                'origen'     => 'clientes',
+                'datos'      => [
+                    'numero'       => $cliente->documento,
+                    'razon_social' => $cliente->nombre,
+                    'telefono'     => $cliente->telefono,
+                    'email'        => $cliente->email,
+                    'direccion'    => $cliente->direccion,
+                ],
+            ]);
+        }
+
         $result = $this->dniService->consultarRuc($ruc);
 
         if (!$result) {
             return response()->json(['encontrado' => false], 404);
         }
 
-        return response()->json(['encontrado' => true, 'datos' => $result]);
+        return response()->json(['encontrado' => true, 'origen' => 'sunat', 'datos' => $result]);
     }
 }

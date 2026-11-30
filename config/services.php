@@ -35,4 +35,9 @@ return [
         ],
     ],
 
+    'decolecta' => [
+        'url'   => env('DNI_API_URL', 'https://api.decolecta.com'),
+        'token' => env('DNI_API_TOKEN'),
+    ],
+
 ];
