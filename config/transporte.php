@@ -17,12 +17,15 @@ return [
 
     /*
     |--------------------------------------------------------------------------
-    | Reglas SUNAT
+    | Reglas SUNAT y Emisión
     |--------------------------------------------------------------------------
     */
     'sunat' => [
         // Monto a partir del cual SUNAT exige consignar DNI obligatoriamente en boletas
         'monto_minimo_dni_obligatorio' => 700.00,
+
+        // Días máximos permitidos por SUNAT hacia atrás para fecha de emisión
+        'dias_maximos_retroactivos'   => (int) env('SUNAT_DIAS_MAX_RETROACTIVOS', 3),
     ],
 
 ];

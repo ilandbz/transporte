@@ -98,6 +98,22 @@ class TicketService
         if ($tipoDoc === 'BOLETA' && $precio >= $limiteDniSunat && empty($docCliente)) {
             throw new DomainException("Para boletas iguales o mayores a S/ " . number_format($limiteDniSunat, 2) . ", SUNAT exige registrar obligatoriamente el DNI y nombre del pasajero.");
         }
+
+        // Validación de fecha de emisión (Regla SUNAT: hasta 3 días hacia atrás, no fecha futura)
+        if (!empty($data['emitido_en'])) {
+            $fechaEmision = \Carbon\Carbon::parse($data['emitido_en']);
+            $hoy = today();
+            $diasMaximos = config('transporte.sunat.dias_maximos_retroactivos', 3);
+            $limiteAtras = $hoy->copy()->subDays($diasMaximos)->startOfDay();
+
+            if ($fechaEmision->startOfDay()->lt($limiteAtras)) {
+                throw new DomainException("SUNAT no permite emitir comprobantes con más de {$diasMaximos} días de retroactividad (Fecha mínima permitida: " . $limiteAtras->format('d/m/Y') . ").");
+            }
+
+            if ($fechaEmision->startOfDay()->gt($hoy->endOfDay())) {
+                throw new DomainException("No se puede emitir un comprobante con fecha futura a la actual.");
+            }
+        }
     }
 
     /**
