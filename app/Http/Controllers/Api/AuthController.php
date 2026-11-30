@@ -69,4 +69,40 @@ class AuthController extends Controller
             'role'  => $request->user()->role,
         ]);
     }
+
+    /**
+     * POST /api/v1/auth/change-password
+     * Cambio de contraseña para el usuario autenticado
+     */
+    public function changePassword(Request $request): JsonResponse
+    {
+        $request->validate([
+            'current_password' => 'required|string',
+            'password'         => 'required|string|min:8|confirmed',
+        ], [
+            'current_password.required' => 'La contraseña actual es requerida.',
+            'password.required'         => 'La nueva contraseña es requerida.',
+            'password.min'              => 'La nueva contraseña debe tener al menos 8 caracteres.',
+            'password.confirmed'        => 'La confirmación de la contraseña no coincide.',
+        ]);
+
+        $user = $request->user();
+
+        if (!Hash::check($request->current_password, $user->password)) {
+            return response()->json([
+                'message' => 'La contraseña actual es incorrecta.',
+                'errors'  => [
+                    'current_password' => ['La contraseña actual no coincide.']
+                ]
+            ], 422);
+        }
+
+        $user->update([
+            'password' => Hash::make($request->password),
+        ]);
+
+        return response()->json([
+            'message' => 'Contraseña actualizada correctamente.'
+        ]);
+    }
 }
