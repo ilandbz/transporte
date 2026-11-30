@@ -34,6 +34,17 @@ class ConsultaController extends Controller
             return response()->json(['encontrado' => false], 404);
         }
 
+        // Guardar automáticamente en la tabla clients para que la próxima búsqueda sea directa de la BD
+        $nombreCompleto = $result['nombre_completo'] 
+            ?? trim(($result['nombre'] ?? '') . ' ' . ($result['apellidos'] ?? ''));
+
+        if (!empty($nombreCompleto)) {
+            Client::firstOrCreate(
+                ['documento' => $dni],
+                ['nombre' => $nombreCompleto]
+            );
+        }
+
         return response()->json(['encontrado' => true, 'origen' => 'reniec', 'datos' => $result]);
     }
 
@@ -50,7 +61,6 @@ class ConsultaController extends Controller
                     'razon_social' => $cliente->nombre,
                     'telefono'     => $cliente->telefono,
                     'email'        => $cliente->email,
-                    'direccion'    => $cliente->direccion,
                 ],
             ]);
         }
@@ -59,6 +69,15 @@ class ConsultaController extends Controller
 
         if (!$result) {
             return response()->json(['encontrado' => false], 404);
+        }
+
+        // Guardar automáticamente en la tabla clients para que la próxima búsqueda sea directa de la BD
+        $razonSocial = $result['razon_social'] ?? null;
+        if (!empty($razonSocial)) {
+            Client::firstOrCreate(
+                ['documento' => $ruc],
+                ['nombre' => $razonSocial]
+            );
         }
 
         return response()->json(['encontrado' => true, 'origen' => 'sunat', 'datos' => $result]);
