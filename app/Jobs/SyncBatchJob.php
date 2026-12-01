@@ -23,19 +23,24 @@ class SyncBatchJob implements ShouldQueue
     public function handle(SunatGreenterService $greenter): void
     {
         try {
-            $resultado = $greenter->emitirBoleta($this->ticket);
+            $tipoDocumento = $this->ticket->tipo_documento === 'FACTURA' ? 'FACTURA' : 'BOLETA';
+            $resultado = $tipoDocumento === 'FACTURA'
+                ? $greenter->emitirFactura($this->ticket)
+                : $greenter->emitirBoleta($this->ticket);
 
             if ($resultado['status']) {
                 $this->ticket->update([
-                    'tipo_documento'  => 'BOLETA',
+                    'tipo_documento'  => $tipoDocumento,
                     'serie_cpe'       => $resultado['serie'],
                     'correlativo_cpe' => $resultado['correlativo'],
+                    'hash_cpe'        => $resultado['hash'] ?? null,
                     'cdr_status'      => $resultado['cdr'],
+                    'cdr_descripcion' => $resultado['descripcion'] ?? null,
                     'sincronizado'    => true,
                     'sincronizado_en' => now(),
                 ]);
             } else {
-                $this->registrarError('SUNAT retornó status false', $resultado);
+                $this->registrarError($resultado['error'] ?? 'SUNAT retornó status false', $resultado);
             }
         } catch (\Exception $e) {
             $this->registrarError($e->getMessage(), []);

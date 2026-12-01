@@ -177,15 +177,15 @@ class TicketService
             // Intentar CPE si no es contingencia
             if (in_array($ticket->tipo_documento, ['BOLETA', 'FACTURA']) && !$ticket->emitido_en_contingencia) {
                 try {
-                    $res = $ticket->tipo_documento === 'BOLETA'
-                        ? $this->greenter->emitirBoleta($ticket)
-                        : $this->greenter->emitirFactura($ticket);
+                    $res = $this->greenter->emitirComprobante($ticket);
 
                     if ($res['status']) {
                         $ticket->update([
                             'serie_cpe'       => $res['serie'],
                             'correlativo_cpe' => $res['correlativo'],
+                            'hash_cpe'        => $res['hash'] ?? null,
                             'cdr_status'      => $res['cdr'],
+                            'cdr_descripcion' => $res['descripcion'] ?? null,
                             'sincronizado'    => true,
                             'sincronizado_en' => now(),
                         ]);

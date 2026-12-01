@@ -174,24 +174,22 @@ class TicketWebController extends Controller
 
         // Send to greenter
         try {
-            if ($ticket->tipo_documento === 'BOLETA') {
-                $res = $this->greenter->emitirBoleta($ticket);
-            } else {
-                $res = $this->greenter->emitirFactura($ticket);
-            }
+            $res = $this->greenter->emitirComprobante($ticket);
 
             if ($res['status']) {
                 $ticket->update([
                     'serie_cpe'       => $res['serie'],
                     'correlativo_cpe' => $res['correlativo'],
+                    'hash_cpe'        => $res['hash'] ?? null,
                     'cdr_status'      => $res['cdr'],
+                    'cdr_descripcion' => $res['descripcion'] ?? null,
                     'sincronizado'    => true,
                     'sincronizado_en' => now(),
                 ]);
                 return back()->with('success', 'Convertido a CPE y emitido correctamente.');
             }
 
-            return back()->with('error', 'Convertido pero no emitido: ' . $res['error']);
+            return back()->with('error', 'Convertido pero no emitido: ' . ($res['error'] ?? 'Error desconocido'));
         } catch (\Exception $e) {
             return back()->with('error', 'CPE Error: ' . $e->getMessage());
         }
@@ -229,15 +227,15 @@ class TicketWebController extends Controller
         // Send to greenter if applicable
         if (in_array($ticket->tipo_documento, ['BOLETA', 'FACTURA'])) {
             try {
-                $res = $ticket->tipo_documento === 'BOLETA'
-                    ? $this->greenter->emitirBoleta($ticket)
-                    : $this->greenter->emitirFactura($ticket);
+                $res = $this->greenter->emitirComprobante($ticket);
 
                 if ($res['status']) {
                     $ticket->update([
                         'serie_cpe'       => $res['serie'],
                         'correlativo_cpe' => $res['correlativo'],
+                        'hash_cpe'        => $res['hash'] ?? null,
                         'cdr_status'      => $res['cdr'],
+                        'cdr_descripcion' => $res['descripcion'] ?? null,
                         'sincronizado'    => true,
                         'sincronizado_en' => now(),
                     ]);

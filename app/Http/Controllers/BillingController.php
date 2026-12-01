@@ -55,13 +55,15 @@ class BillingController extends Controller
             $ticket->update(['tipo_documento' => 'BOLETA']);
         }
 
-        $resultado = $this->sunat->emitirBoleta($ticket);
+        $resultado = $this->sunat->emitirComprobante($ticket);
 
         if ($resultado['status']) {
             $ticket->update([
                 'serie_cpe'       => $resultado['serie'],
                 'correlativo_cpe' => $resultado['correlativo'],
+                'hash_cpe'        => $resultado['hash'] ?? null,
                 'cdr_status'      => $resultado['cdr'],
+                'cdr_descripcion' => $resultado['descripcion'] ?? null,
                 'sincronizado'    => true,
                 'sincronizado_en' => now(),
             ]);

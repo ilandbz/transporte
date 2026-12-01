@@ -14,6 +14,13 @@ class TestSunatController extends Controller
     // GET /api/v1/test/sunat/conexion
     public function conexion(): JsonResponse
     {
+        if ((bool) config('greenter.produccion', false)) {
+            return response()->json([
+                'ok'      => false,
+                'mensaje' => 'Endpoint de prueba deshabilitado en modo PRODUCCIÓN.',
+            ], 403);
+        }
+
         $resultado = $this->sunat->testConexion();
         return response()->json($resultado);
     }
@@ -21,6 +28,13 @@ class TestSunatController extends Controller
     // POST /api/v1/test/sunat/boleta/{ticket}
     public function boleta(Ticket $ticket): JsonResponse
     {
+        if ((bool) config('greenter.produccion', false)) {
+            return response()->json([
+                'status' => false,
+                'error'  => 'Endpoint de prueba deshabilitado en modo PRODUCCIÓN.',
+            ], 403);
+        }
+
         $resultado = $this->sunat->emitirBoleta($ticket);
         return response()->json($resultado);
     }
