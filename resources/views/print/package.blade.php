@@ -131,8 +131,13 @@
 
     <div class="container format-{{ $format }}">
         <div class="header">
-            <h2>TRANSPORTES SHINHUA</h2>
-            <p>Ticket de Encomienda</p>
+            @if(file_exists(public_path('images/logo-shinhua.jpg')))
+                <img src="{{ asset('images/logo-shinhua.jpg') }}" alt="Logo Shinhua" style="width: 96px; height: auto; margin-bottom: 6px;">
+            @endif
+            <h2>{{ config('transporte.empresa.nombre', 'TRANSPORTES SHINHUA') }}</h2>
+            <p style="font-size: 0.78em; color: #555;">RUC: {{ config('transporte.empresa.ruc', config('greenter.ruc', '20603371292')) }}</p>
+            <p style="font-size: 0.8em; color: #333;">{{ config('transporte.empresa.direccion', 'Jr. Huánuco S/N, Puños - Huamalíes') }}</p>
+            <p style="font-weight: bold; margin-top: 6px;">COMPROBANTE DE ENCOMIENDA</p>
             <p><strong>Ruta:</strong> {{ $package->trip->route->origen }} - {{ $package->trip->route->destino }}</p>
             <p><strong>Fecha:</strong> {{ $package->created_at->format('d/m/Y H:i') }}</p>
         </div>

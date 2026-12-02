@@ -90,10 +90,56 @@ class TicketController extends Controller
         $writer = new PngWriter();
         $qrBase64 = 'data:image/png;base64,' . base64_encode($writer->write($qrCode)->getString());
 
-        $pdf = Pdf::loadView('pdf.ticket', ['ticket' => $ticket, 'qrBase64' => $qrBase64])
-            ->setPaper([0, 0, 226.77, 400], 'portrait'); // ~80mm de ancho, alto flexible
+        $logoPath = public_path('images/logo-shinhua.jpg');
+        $logoBase64 = is_file($logoPath)
+            ? 'data:image/jpeg;base64,' . base64_encode(file_get_contents($logoPath))
+            : null;
 
-        $nombre = 'comprobante-' . ($ticket->serie_cpe ?: $ticket->uuid_local) . '.pdf';
+        $empresa = [
+            'nombre'       => config('transporte.empresa.nombre', 'TRANSPORTES SHINHUA'),
+            'razon_social' => config('transporte.empresa.razon_social', config('greenter.razon_social', 'ASOCIACION DE TRANSPORTISTAS SHINHUA DE PUÑOS')),
+            'ruc'          => config('transporte.empresa.ruc', config('greenter.ruc', '20603371292')),
+            'direccion'    => config('transporte.empresa.direccion', 'Jr. Huánuco S/N, Puños - Huamalíes'),
+        ];
+
+        $exonerado = (string) config('greenter.afectacion_igv', '20') === '20';
+
+        // Calcular altura dinámica en base al contenido para que siempre quepa en 1 página compacta
+        $esCpe = in_array($ticket->tipo_documento, ['FACTURA', 'BOLETA'], true);
+        $baseHeight = $esCpe ? 430 : 365;
+        if ($ticket->ida_vuelta) {
+            $baseHeight += 16;
+        }
+        if ($ticket->numero_asiento) {
+            $baseHeight += 14;
+        }
+        if ($ticket->placa_vehiculo) {
+            $baseHeight += 14;
+        }
+        if ($ticket->nombre_facturacion && $ticket->nombre_pasajero && $ticket->nombre_facturacion !== $ticket->nombre_pasajero) {
+            $baseHeight += 16;
+        }
+        if ($ticket->concepto && mb_strlen($ticket->concepto) > 40) {
+            $baseHeight += 24;
+        }
+        if ($ticket->hash_cpe) {
+            $baseHeight += 14;
+        }
+
+        $pdf = Pdf::loadView('pdf.ticket', [
+            'ticket'     => $ticket,
+            'qrBase64'   => $qrBase64,
+            'logoBase64' => $logoBase64,
+            'empresa'    => $empresa,
+            'exonerado'  => $exonerado,
+        ])->setPaper([0, 0, 226.77, $baseHeight], 'portrait'); // 80mm de ancho
+
+        $prefijo = match ($ticket->tipo_documento) {
+            'FACTURA' => 'factura',
+            'BOLETA'  => 'boleta',
+            default   => 'ticket',
+        };
+        $nombre = $prefijo . '-' . ($ticket->serie_cpe ? $ticket->numero_completo : $ticket->uuid_local) . '.pdf';
 
         return $pdf->stream($nombre);
     }

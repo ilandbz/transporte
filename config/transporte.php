@@ -4,6 +4,18 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Datos de la Empresa (Presentación de Comprobantes)
+    |--------------------------------------------------------------------------
+    */
+    'empresa' => [
+        'nombre'       => env('EMPRESA_NOMBRE', 'TRANSPORTES SHINHUA'),
+        'razon_social' => env('GREENTER_RAZON_SOCIAL', 'ASOCIACION DE TRANSPORTISTAS SHINHUA DE PUÑOS'),
+        'ruc'          => env('GREENTER_RUC', '20603371292'),
+        'direccion'    => env('EMPRESA_DIRECCION', 'Jr. Huánuco S/N, Puños - Huamalíes'),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
     | Reglas de Negocio - Conductores
     |--------------------------------------------------------------------------
     |
