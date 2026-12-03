@@ -93,7 +93,7 @@ class CatalogController extends Controller
 
         $conductores = \App\Models\User::whereIn('role', ['conductor', 'counter'])
             ->orderBy('name')
-            ->get(['id', 'name', 'email', 'role', 'branch_id']);
+            ->get(['id', 'name', 'username', 'email', 'role', 'branch_id']);
 
         return response()->json($conductores);
     }

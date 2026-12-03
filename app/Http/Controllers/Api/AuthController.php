@@ -12,35 +12,40 @@ class AuthController extends Controller
 {
     /**
      * POST /api/v1/auth/login
-     * Login para app móvil — devuelve token Sanctum Bearer
+     * Login para app móvil con username (o email por retrocompatibilidad) — devuelve token Sanctum Bearer
      */
     public function login(Request $request): JsonResponse
     {
         $request->validate([
-            'email'    => 'required|email',
-            'password' => 'required|string',
+            'username' => ['required_without:email', 'nullable', 'string', 'max:120'],
+            'email'    => ['required_without:username', 'nullable', 'string', 'max:255'],
+            'password' => ['required', 'string'],
         ]);
 
-        $user = User::where('email', $request->email)->first();
+        $identificador = strtolower(trim((string) ($request->input('username') ?: $request->input('email'))));
 
-        if (!$user || !Hash::check($request->password, $user->password)) {
+        $user = User::query()
+            ->where('username', $identificador)
+            ->orWhere('email', $identificador)
+            ->first();
+
+        if (! $user || ! Hash::check($request->password, $user->password)) {
             return response()->json([
-                'message' => 'Credenciales incorrectas.'
+                'message' => 'Credenciales incorrectas.',
             ], 401);
         }
-
-        // Revocar tokens anteriores del mismo dispositivo (opcional)
-        // $user->tokens()->delete();
 
         $token = $user->createToken('mobile-' . now()->timestamp)->plainTextToken;
 
         return response()->json([
             'token' => $token,
             'user'  => [
-                'id'    => $user->id,
-                'name'  => $user->name,
-                'email' => $user->email,
-                'role'  => $user->role,
+                'id'        => $user->id,
+                'name'      => $user->name,
+                'username'  => $user->username,
+                'email'     => $user->email,
+                'role'      => $user->role,
+                'branch_id' => $user->branch_id,
             ],
         ]);
     }
@@ -62,11 +67,15 @@ class AuthController extends Controller
      */
     public function me(Request $request): JsonResponse
     {
+        $user = $request->user();
+
         return response()->json([
-            'id'    => $request->user()->id,
-            'name'  => $request->user()->name,
-            'email' => $request->user()->email,
-            'role'  => $request->user()->role,
+            'id'        => $user->id,
+            'name'      => $user->name,
+            'username'  => $user->username,
+            'email'     => $user->email,
+            'role'      => $user->role,
+            'branch_id' => $user->branch_id,
         ]);
     }
 

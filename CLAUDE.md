@@ -122,8 +122,9 @@ img/                     ← imágenes Falcon
 ## Credenciales
 
 ```
-Admin:     admin@shinhua.pe       / Admin2026*
-Conductor: pedro.conductor@shinhua.pe / Conductor2026*
+Admin:     usuario: admin              / Admin2026*  (email: admin@shinhua.pe)
+Conductor: usuario: pedro.conductor    / Conductor2026*
+Counter:   usuario: maria.counter      / Counter2026*
 RUC SUNAT: 20603371292
 SOL Beta:  20603371292MODDATOS / moddatos
 ```
@@ -190,6 +191,23 @@ Todos los endpoints del Panel Administrador requieren `Authorization: Bearer <to
 - **Controlador / Servicio:** `AdminDashboardController@resumenConductores` → `AdminDashboardService::obtenerResumenConductores()`.
 - Devuelve la lista del estado del cupo diario de cada conductor (`conductor_id`, `nombre`, `tickets_emitidos`, `tickets_restantes`, `limite_tickets`, `monto_acumulado`, `monto_disponible`, `limite_monto`, `puede_vender`), excluyendo tickets anulados.
 
+### Gestión de Usuarios (`/api/v1/admin/users` — exclusivo `admin`)
+- **Controlador / Servicio:** `AdminUserController` → `UserManagementService` (`StoreUserRequest`, `UpdateUserRequest`, `UserResource`).
+- `GET /api/v1/admin/users` — Lista usuarios con su sucursal (`?role=conductor|counter|admin`, `?search=texto`).
+- `POST /api/v1/admin/users` — Crea usuario (`name`, `username` único `[a-z0-9._-]`, `email` opcional, `password` mín. 8, `role`, `branch_id` opcional).
+- `GET /api/v1/admin/users/{user}` — Detalle del usuario.
+- `PUT|PATCH /api/v1/admin/users/{user}` — Actualiza datos/rol/sucursal/contraseña (impide auto-degradarse; revoca tokens si se cambia rol o contraseña).
+- `DELETE /api/v1/admin/users/{user}` — Elimina usuario y revoca sus tokens (impide eliminarse a sí mismo).
+
+### Inicio de Sesión con `username` (`POST /api/v1/auth/login`)
+- Acepta `{ "username": "admin", "password": "..." }` (y mantiene retrocompatibilidad con `email`).
+- Devuelve `{ "token": "...", "user": { "id", "name", "username", "email", "role", "branch_id" } }`.
+- `GET /api/v1/auth/me` también devuelve `username` y `branch_id`.
+
+### Reglas de Negocio — Conductores
+- Topes diarios configurables en `config/transporte.php` (`CONDUCTOR_MAX_TICKETS_DIA=10`, `CONDUCTOR_MAX_MONTO_DIA=600.00`), aplicados en `TicketService::validarLimitesConductor()` exclusivamente para `role === 'conductor'`.
+- Los conductores solo acceden a sus operaciones normales de ventas/encomiendas/jornadas y reciben `403 Forbidden` en cualquier ruta `/api/v1/admin/*`.
+
 ### Filtros retrocompatibles en `GET /api/v1/tickets` y `GET /api/v1/packages`
 Sin filtros devuelven el array plano habitual (hasta 200 registros). Soportan opcionalmente:
 - `?mine=1` (filtra por `user_id` autenticado)
@@ -237,6 +255,14 @@ Route::prefix('v1')->middleware('auth:sanctum')->group(function () {
         Route::get('dashboard', [AdminDashboardController::class, 'dashboard']);
         Route::get('jornadas/activas', [AdminDashboardController::class, 'jornadasActivas']);
         Route::get('conductores/resumen', [AdminDashboardController::class, 'resumenConductores']);
+
+        // Gestión de usuarios (control total exclusivo admin)
+        Route::get('users', [AdminUserController::class, 'index']);
+        Route::post('users', [AdminUserController::class, 'store']);
+        Route::get('users/{user}', [AdminUserController::class, 'show']);
+        Route::put('users/{user}', [AdminUserController::class, 'update']);
+        Route::patch('users/{user}', [AdminUserController::class, 'update']);
+        Route::delete('users/{user}', [AdminUserController::class, 'destroy']);
     });
 
     Route::get('admin/routes', [RouteManagementController::class, 'index']);

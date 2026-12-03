@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\Api\AdminDashboardController;
+use App\Http\Controllers\Api\AdminUserController;
 use App\Http\Controllers\Api\AuthController;
 use Illuminate\Support\Facades\Route;
 use App\Http\Controllers\Api\TripController;
@@ -52,6 +53,14 @@ Route::prefix('v1')->middleware('auth:sanctum')->group(function () {
         Route::get('dashboard', [AdminDashboardController::class, 'dashboard']);
         Route::get('jornadas/activas', [AdminDashboardController::class, 'jornadasActivas']);
         Route::get('conductores/resumen', [AdminDashboardController::class, 'resumenConductores']);
+
+        // Gestión de usuarios (control total exclusivo admin)
+        Route::get('users', [AdminUserController::class, 'index']);
+        Route::post('users', [AdminUserController::class, 'store']);
+        Route::get('users/{user}', [AdminUserController::class, 'show']);
+        Route::put('users/{user}', [AdminUserController::class, 'update']);
+        Route::patch('users/{user}', [AdminUserController::class, 'update']);
+        Route::delete('users/{user}', [AdminUserController::class, 'destroy']);
     });
 
     Route::get('admin/routes', [RouteManagementController::class, 'index']);

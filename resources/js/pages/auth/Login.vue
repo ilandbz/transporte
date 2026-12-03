@@ -59,8 +59,8 @@ const submit = () => {
                                         
                                         <form @submit.prevent="submit" class="mt-3">
                                             <div class="mb-3">
-                                                <label class="form-label" for="email">Correo Electrónico</label>
-                                                <input class="form-control" :class="{ 'is-invalid': form.errors.email }" id="email" type="email" v-model="form.email" autofocus required placeholder="ejemplo@correo.com" />
+                                                <label class="form-label" for="email">Usuario</label>
+                                                <input class="form-control" :class="{ 'is-invalid': form.errors.email }" id="email" type="text" v-model="form.email" autofocus required autocomplete="username" placeholder="admin" />
                                                 <div class="invalid-feedback" v-if="form.errors.email">{{ form.errors.email }}</div>
                                             </div>
                                             

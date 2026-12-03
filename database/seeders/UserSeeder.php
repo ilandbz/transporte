@@ -27,6 +27,7 @@ class UserSeeder extends Seeder
             ['email' => 'admin@shinhua.pe'],
             [
                 'name' => 'Administrador Shinhua',
+                'username' => 'admin',
                 'role' => 'admin',
                 'password' => bcrypt('Admin2026*'),
                 'branch_id' => $branchHuanuco->id,
@@ -37,6 +38,7 @@ class UserSeeder extends Seeder
             ['email' => 'pedro.conductor@shinhua.pe'],
             [
                 'name' => 'Pedro Ramos Quispe',
+                'username' => 'pedro.conductor',
                 'role' => 'conductor',
                 'password' => bcrypt('Conductor2026*'),
                 'branch_id' => $branchHuanuco->id,
@@ -47,6 +49,7 @@ class UserSeeder extends Seeder
             ['email' => 'maria.counter@shinhua.pe'],
             [
                 'name' => 'María López Torres',
+                'username' => 'maria.counter',
                 'role' => 'counter',
                 'password' => bcrypt('Counter2026*'),
                 'branch_id' => $branchLlata->id,
@@ -57,6 +60,7 @@ class UserSeeder extends Seeder
             ['email' => 'carlos.conductor@shinhua.pe'],
             [
                 'name' => 'Carlos Mendoza Vega',
+                'username' => 'carlos.conductor',
                 'role' => 'conductor',
                 'password' => bcrypt('Conductor2026*'),
                 'branch_id' => $branchLlata->id,

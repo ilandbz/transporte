@@ -9,7 +9,8 @@ declare const Swal: any
 interface User {
   id: number
   name: string
-  email: string
+  username: string
+  email: string | null
   role: string
   branch_id: number | null
   branch: { name: string } | null
@@ -35,6 +36,7 @@ const editingId = ref<number | null>(null)
 
 const form = useForm({
   name: '',
+  username: '',
   email: '',
   role: 'conductor',
   branch_id: null as number | null,
@@ -59,7 +61,8 @@ function openEdit(u: User) {
   editingId.value = u.id
   modalTitle.value = 'Editar usuario'
   form.name = u.name
-  form.email = u.email
+  form.username = u.username ?? ''
+  form.email = u.email ?? ''
   form.role = u.role
   form.branch_id = u.branch_id
   form.password = ''
@@ -128,6 +131,7 @@ function formatDate(d: string) {
             <thead class="table-light">
               <tr>
                 <th>Nombre</th>
+                <th>Usuario</th>
                 <th>Email</th>
                 <th>Sucursal</th>
                 <th>Rol</th>
@@ -138,7 +142,8 @@ function formatDate(d: string) {
             <tbody>
               <tr v-for="u in users" :key="u.id">
                 <td class="fw-semibold">{{ u.name }}</td>
-                <td class="text-muted">{{ u.email }}</td>
+                <td><code>{{ u.username }}</code></td>
+                <td class="text-muted">{{ u.email || '-' }}</td>
                 <td class="text-muted">{{ u.branch?.name || '-' }}</td>
                 <td>
                   <span :class="['badge', roleBadge[u.role] ?? 'bg-secondary']">
@@ -177,7 +182,13 @@ function formatDate(d: string) {
               <div v-if="form.errors.name" class="invalid-feedback">{{ form.errors.name }}</div>
             </div>
             <div class="mb-3">
-              <label class="form-label">Email</label>
+              <label class="form-label">Nombre de usuario (para ingresar)</label>
+              <input v-model="form.username" type="text" class="form-control"
+                :class="{ 'is-invalid': form.errors.username }" placeholder="pedro.conductor" />
+              <div v-if="form.errors.username" class="invalid-feedback">{{ form.errors.username }}</div>
+            </div>
+            <div class="mb-3">
+              <label class="form-label">Email <span class="text-muted small">(opcional)</span></label>
               <input v-model="form.email" type="email" class="form-control"
                 :class="{ 'is-invalid': form.errors.email }" placeholder="pedro@shinhua.pe" />
               <div v-if="form.errors.email" class="invalid-feedback">{{ form.errors.email }}</div>

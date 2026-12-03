@@ -18,9 +18,16 @@ class UserWebController extends Controller
 
     public function store(Request $request)
     {
+        abort_unless($request->user()?->role === 'admin', 403);
+
+        if ($request->filled('username')) {
+            $request->merge(['username' => strtolower(trim((string) $request->input('username')))]);
+        }
+
         $validated = $request->validate([
             'name'     => 'required|string|max:200',
-            'email'    => 'required|email|unique:users,email',
+            'username' => ['required', 'string', 'min:3', 'max:60', 'regex:/^[a-z0-9._-]+$/', 'unique:users,username'],
+            'email'    => 'nullable|email|unique:users,email',
             'password' => 'required|string|min:8',
             'role'     => 'required|in:admin,conductor,counter',
             'branch_id'=> 'required|exists:branches,id',
@@ -28,7 +35,8 @@ class UserWebController extends Controller
 
         User::create([
             'name'     => $validated['name'],
-            'email'    => $validated['email'],
+            'username' => $validated['username'],
+            'email'    => $validated['email'] ?: null,
             'password' => Hash::make($validated['password']),
             'role'     => $validated['role'],
             'branch_id'=> $validated['branch_id'],
@@ -39,19 +47,27 @@ class UserWebController extends Controller
 
     public function update(Request $request, User $user)
     {
+        abort_unless($request->user()?->role === 'admin', 403);
+
+        if ($request->filled('username')) {
+            $request->merge(['username' => strtolower(trim((string) $request->input('username')))]);
+        }
+
         $validated = $request->validate([
             'name'     => 'required|string|max:200',
-            'email'    => 'required|email|unique:users,email,' . $user->id,
+            'username' => ['required', 'string', 'min:3', 'max:60', 'regex:/^[a-z0-9._-]+$/', 'unique:users,username,' . $user->id],
+            'email'    => 'nullable|email|unique:users,email,' . $user->id,
             'role'     => 'required|in:admin,conductor,counter',
             'password' => 'nullable|string|min:8',
             'branch_id'=> 'required|exists:branches,id',
         ]);
 
         $user->update([
-            'name'  => $validated['name'],
-            'email' => $validated['email'],
-            'role'  => $validated['role'],
-            'branch_id' => $validated['branch_id'],
+            'name'     => $validated['name'],
+            'username' => $validated['username'],
+            'email'    => $validated['email'] ?: null,
+            'role'     => $validated['role'],
+            'branch_id'=> $validated['branch_id'],
             ...($validated['password'] ? ['password' => Hash::make($validated['password'])] : []),
         ]);
 
@@ -60,9 +76,12 @@ class UserWebController extends Controller
 
     public function destroy(User $user)
     {
+        abort_unless(auth()->user()?->role === 'admin', 403);
+
         if ($user->id === auth()->id()) {
             return back()->with('error', 'No puedes eliminar tu propio usuario.');
         }
+        $user->tokens()->delete();
         $user->delete();
         return back()->with('success', 'Usuario eliminado.');
     }
