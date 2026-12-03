@@ -128,7 +128,8 @@ class Ticket extends Model
         if ($this->tipo_documento === 'TICKET_INTERNO' || !$this->serie_cpe) {
             return 'TICKET';
         }
-        return $this->serie_cpe . '-' . str_pad($this->correlativo_cpe, 8, '0', STR_PAD_LEFT);
+
+        return $this->serie_cpe . '-' . str_pad((string) ($this->correlativo_cpe ?? 0), 8, '0', STR_PAD_LEFT);
     }
 
     public function getEstaEmitidoAttribute(): bool

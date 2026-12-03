@@ -262,7 +262,6 @@ class TicketWebController extends Controller
             // Anulación interna (no requiere Greenter baja)
             $ticket->update([
                 'estado' => 'anulado',
-                'estado_pago' => 'anulado'
             ]);
             return back()->with('success', 'Ticket interno anulado correctamente.');
         }
@@ -273,7 +272,6 @@ class TicketWebController extends Controller
         if ($res['status']) {
             $ticket->update([
                 'estado' => 'anulado',
-                'estado_pago' => 'anulado',
                 'cdr_status' => $res['cdr'],
                 'cdr_descripcion' => $res['descripcion'],
             ]);

@@ -668,6 +668,53 @@ class AdminDashboardTest extends TestCase
         $this->getJson('/api/v1/packages?estado=en_transito&limit=1')->assertOk()->assertJsonCount(1);
     }
 
+    public function test_ticket_anular_updates_estado_without_truncating_estado_pago(): void
+    {
+        Sanctum::actingAs($this->admin);
+
+        $ticket = $this->crearTicket([
+            'user_id'        => $this->conductor->id,
+            'tipo_documento' => 'TICKET_INTERNO',
+            'estado'         => 'confirmado',
+            'estado_pago'    => 'pagado',
+            'sincronizado'   => false,
+        ]);
+
+        $response = $this->patchJson("/api/v1/tickets/{$ticket->id}/anular", [
+            'motivo' => 'Error de digitacion del pasajero',
+        ]);
+
+        $response->assertOk()
+            ->assertJsonPath('estado', 'anulado');
+
+        $ticket->refresh();
+        $this->assertSame('anulado', $ticket->estado);
+        $this->assertSame('pagado', $ticket->estado_pago);
+    }
+
+    public function test_dashboard_handles_ticket_with_serie_cpe_and_null_correlativo_and_api_errors_always_return_json(): void
+    {
+        Sanctum::actingAs($this->admin);
+
+        $this->crearTicket([
+            'user_id'         => $this->conductor->id,
+            'tipo_documento'  => 'BOLETA',
+            'serie_cpe'       => 'B001',
+            'correlativo_cpe' => null,
+            'emitido_en'      => Carbon::parse('2026-12-02 10:00:00', 'America/Lima')->utc(),
+        ]);
+
+        $this->getJson('/api/v1/admin/dashboard?fecha=2026-12-02')
+            ->assertOk()
+            ->assertJsonPath('ultimos_pasajes.0.numero_completo', 'B001-00000000');
+
+        // Sin header Accept: application/json, una ruta /api/* debe seguir devolviendo JSON
+        $errorResponse = $this->get('/api/v1/admin/dashboard?fecha=invalida');
+        $errorResponse->assertUnprocessable()
+            ->assertHeader('Content-Type', 'application/json');
+        $this->assertStringNotContainsString('Sfdump', (string) $errorResponse->getContent());
+    }
+
     private function crearVehiculo(
         string $placa,
         bool $activo = true,

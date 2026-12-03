@@ -29,9 +29,10 @@ class AdminDashboardService
 
         // 1. Resumen de pasajes del día (SQL agregado)
         $ticketStats = $this->aplicarFiltroRangoFecha(Ticket::query(), $inicioHoy, $finHoy)
+            ->toBase()
             ->selectRaw("
-                COALESCE(SUM(CASE WHEN estado != 'anulado' THEN precio ELSE 0 END), 0) AS recaudacion_pasajes,
-                COALESCE(SUM(CASE WHEN estado != 'anulado' THEN 1 ELSE 0 END), 0) AS pasajes_emitidos,
+                COALESCE(SUM(CASE WHEN COALESCE(estado, '') != 'anulado' THEN precio ELSE 0 END), 0) AS recaudacion_pasajes,
+                COALESCE(SUM(CASE WHEN COALESCE(estado, '') != 'anulado' THEN 1 ELSE 0 END), 0) AS pasajes_emitidos,
                 COALESCE(SUM(CASE WHEN estado = 'anulado' THEN 1 ELSE 0 END), 0) AS pasajes_anulados
             ")
             ->first();
@@ -42,12 +43,13 @@ class AdminDashboardService
 
         // 2. Resumen de encomiendas del día (SQL agregado)
         $packageStats = $this->aplicarFiltroRangoFecha(Package::query(), $inicioHoy, $finHoy)
+            ->toBase()
             ->selectRaw("
-                COALESCE(SUM(CASE WHEN estado != 'anulado' AND estado_pago = 'pagado' THEN precio ELSE 0 END), 0) AS recaudacion_encomiendas_pagadas,
-                COALESCE(SUM(CASE WHEN estado != 'anulado' THEN 1 ELSE 0 END), 0) AS encomiendas_registradas,
+                COALESCE(SUM(CASE WHEN COALESCE(estado, '') != 'anulado' AND estado_pago = 'pagado' THEN precio ELSE 0 END), 0) AS recaudacion_encomiendas_pagadas,
+                COALESCE(SUM(CASE WHEN COALESCE(estado, '') != 'anulado' THEN 1 ELSE 0 END), 0) AS encomiendas_registradas,
                 COALESCE(SUM(CASE WHEN estado = 'en_transito' THEN 1 ELSE 0 END), 0) AS encomiendas_en_transito,
-                COALESCE(SUM(CASE WHEN estado != 'anulado' AND estado_pago = 'por_cobrar' THEN 1 ELSE 0 END), 0) AS encomiendas_por_cobrar_cantidad,
-                COALESCE(SUM(CASE WHEN estado != 'anulado' AND estado_pago = 'por_cobrar' THEN precio ELSE 0 END), 0) AS encomiendas_por_cobrar_monto
+                COALESCE(SUM(CASE WHEN COALESCE(estado, '') != 'anulado' AND estado_pago = 'por_cobrar' THEN 1 ELSE 0 END), 0) AS encomiendas_por_cobrar_cantidad,
+                COALESCE(SUM(CASE WHEN COALESCE(estado, '') != 'anulado' AND estado_pago = 'por_cobrar' THEN precio ELSE 0 END), 0) AS encomiendas_por_cobrar_monto
             ")
             ->first();
 
@@ -56,13 +58,15 @@ class AdminDashboardService
 
         // 3. Comparativa con ayer (SQL agregado)
         $recaudacionPasajesAyer = (float) ($this->aplicarFiltroRangoFecha(Ticket::query(), $inicioAyer, $finAyer)
-            ->where('estado', '!=', 'anulado')
+            ->whereRaw("COALESCE(estado, '') != 'anulado'")
+            ->toBase()
             ->selectRaw('COALESCE(SUM(precio), 0) AS total')
             ->value('total') ?? 0);
 
         $recaudacionEncomiendasAyer = (float) ($this->aplicarFiltroRangoFecha(Package::query(), $inicioAyer, $finAyer)
-            ->where('estado', '!=', 'anulado')
+            ->whereRaw("COALESCE(estado, '') != 'anulado'")
             ->where('estado_pago', 'pagado')
+            ->toBase()
             ->selectRaw('COALESCE(SUM(precio), 0) AS total')
             ->value('total') ?? 0);
 
@@ -76,6 +80,7 @@ class AdminDashboardService
 
         // 4. Operación actual de flota y catálogo (SQL agregado)
         $lugaresStats = Lugar::query()
+            ->toBase()
             ->selectRaw('COUNT(*) AS total, COALESCE(SUM(CASE WHEN activo = 1 THEN 1 ELSE 0 END), 0) AS activos')
             ->first();
 
@@ -89,7 +94,8 @@ class AdminDashboardService
 
         // 5. Desglose por método de pago del día (excluyendo anulados)
         $metodoRows = $this->aplicarFiltroRangoFecha(Ticket::query(), $inicioHoy, $finHoy)
-            ->where('estado', '!=', 'anulado')
+            ->whereRaw("COALESCE(estado, '') != 'anulado'")
+            ->toBase()
             ->selectRaw('metodo_pago, COALESCE(SUM(precio), 0) AS total')
             ->groupBy('metodo_pago')
             ->pluck('total', 'metodo_pago');
@@ -103,7 +109,8 @@ class AdminDashboardService
 
         // 6. Desglose por tipo de documento del día (excluyendo anulados)
         $tipoDocRows = $this->aplicarFiltroRangoFecha(Ticket::query(), $inicioHoy, $finHoy)
-            ->where('estado', '!=', 'anulado')
+            ->whereRaw("COALESCE(estado, '') != 'anulado'")
+            ->toBase()
             ->selectRaw('tipo_documento, COUNT(*) AS cantidad, COALESCE(SUM(precio), 0) AS monto')
             ->groupBy('tipo_documento')
             ->get()
@@ -121,8 +128,9 @@ class AdminDashboardService
         // 7. Estado de CPE pendientes y rechazados SUNAT (global)
         $sunatStats = Ticket::query()
             ->whereIn('tipo_documento', ['BOLETA', 'FACTURA'])
+            ->toBase()
             ->selectRaw("
-                COALESCE(SUM(CASE WHEN estado != 'anulado' AND cdr_status IS NULL THEN 1 ELSE 0 END), 0) AS cpe_pendientes_envio,
+                COALESCE(SUM(CASE WHEN COALESCE(estado, '') != 'anulado' AND cdr_status IS NULL THEN 1 ELSE 0 END), 0) AS cpe_pendientes_envio,
                 COALESCE(SUM(CASE WHEN cdr_status IS NOT NULL AND cdr_status != '0' THEN 1 ELSE 0 END), 0) AS cpe_rechazados
             ")
             ->first();
@@ -261,7 +269,8 @@ class AdminDashboardService
 
         $statsPorConductor = $this->aplicarFiltroRangoFecha(Ticket::query(), $inicioHoy, $finHoy)
             ->whereIn('user_id', $conductores->pluck('id'))
-            ->where('estado', '!=', 'anulado')
+            ->whereRaw("COALESCE(estado, '') != 'anulado'")
+            ->toBase()
             ->selectRaw('user_id, COUNT(*) AS total_tickets, COALESCE(SUM(precio), 0) AS total_monto')
             ->groupBy('user_id')
             ->get()
@@ -294,7 +303,7 @@ class AdminDashboardService
      */
     public function rangoDiaEnDb(Carbon $fechaLima): array
     {
-        $appTz = (string) config('app.timezone', 'UTC');
+        $appTz = (string) (config('app.timezone') ?: 'UTC');
         $inicio = $fechaLima->copy()->startOfDay()->setTimezone($appTz)->format('Y-m-d H:i:s');
         $finExclusivo = $fechaLima->copy()->addDay()->startOfDay()->setTimezone($appTz)->format('Y-m-d H:i:s');
 
@@ -345,7 +354,7 @@ class AdminDashboardService
      */
     public function aplicarFiltrosListado(Builder $query, array $filtros): Builder
     {
-        $appTz = (string) config('app.timezone', 'UTC');
+        $appTz = (string) (config('app.timezone') ?: 'UTC');
 
         if (! empty($filtros['fecha'])) {
             $fechaLima = Carbon::createFromFormat('Y-m-d', (string) $filtros['fecha'], self::TZ_PERU)->startOfDay();

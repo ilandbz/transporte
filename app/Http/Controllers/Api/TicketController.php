@@ -166,7 +166,6 @@ class TicketController extends Controller
             // Anulación interna (no requiere Greenter baja)
             $ticket->update([
                 'estado' => 'anulado',
-                'estado_pago' => 'anulado'
             ]);
             $ticket->trip?->liberarAsiento($ticket->numero_asiento);
             return response()->json(new TicketResource($ticket));
@@ -178,7 +177,6 @@ class TicketController extends Controller
         if ($res['status']) {
             $ticket->update([
                 'estado' => 'anulado',
-                'estado_pago' => 'anulado',
                 'cdr_status' => $res['cdr'],
                 'cdr_descripcion' => $res['descripcion'],
             ]);
