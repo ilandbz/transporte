@@ -3,27 +3,36 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Http\Requests\Api\ListadoDocumentosRequest;
 use App\Http\Resources\PackageResource;
 use App\Models\Lugar;
 use App\Models\Package;
+use App\Services\AdminDashboardService;
 use App\Services\ClienteService;
 use Illuminate\Http\Request;
 use Illuminate\Http\JsonResponse;
 
 class PackageController extends Controller
 {
-    public function __construct(private ClienteService $clienteService) {}
+    public function __construct(
+        private ClienteService $clienteService,
+        private AdminDashboardService $dashboardService,
+    ) {}
 
-    // GET /api/v1/packages?mine=1 — Historial de encomiendas
-    public function index(Request $request): JsonResponse
+    // GET /api/v1/packages?mine=1&fecha=YYYY-MM-DD&desde=...&hasta=...&estado=...&limit=50 — Historial de encomiendas
+    public function index(ListadoDocumentosRequest $request): JsonResponse
     {
+        $filtros = $request->validated();
         $query = Package::with(['lugarOrigen', 'lugarDestino'])->orderBy('created_at', 'desc');
 
         if ($request->boolean('mine')) {
             $query->where('user_id', auth()->id());
         }
 
-        return response()->json(PackageResource::collection($query->limit(200)->get()));
+        $this->dashboardService->aplicarFiltrosListado($query, $filtros);
+        $limit = isset($filtros['limit']) ? (int) $filtros['limit'] : 200;
+
+        return response()->json(PackageResource::collection($query->limit($limit)->get()));
     }
 
     // POST /api/v1/packages — Registrar encomienda (simplificado: sin viaje

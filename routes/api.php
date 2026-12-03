@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\Api\AdminDashboardController;
 use App\Http\Controllers\Api\AuthController;
 use Illuminate\Support\Facades\Route;
 use App\Http\Controllers\Api\TripController;
@@ -45,6 +46,13 @@ Route::prefix('v1')->middleware('auth:sanctum')->group(function () {
     Route::patch('jornadas/{jornada}/cerrar', [JornadaController::class, 'cerrar']);
     Route::post('jornadas/{jornada}/gps', [JornadaController::class, 'storeGps']);
     Route::get('jornadas/{jornada}/gps', [JornadaController::class, 'gps']);
+
+    // Panel Administrador (solo rol admin)
+    Route::prefix('admin')->middleware('admin')->group(function () {
+        Route::get('dashboard', [AdminDashboardController::class, 'dashboard']);
+        Route::get('jornadas/activas', [AdminDashboardController::class, 'jornadasActivas']);
+        Route::get('conductores/resumen', [AdminDashboardController::class, 'resumenConductores']);
+    });
 
     Route::get('admin/routes', [RouteManagementController::class, 'index']);
     Route::post('admin/routes', [RouteManagementController::class, 'store']);

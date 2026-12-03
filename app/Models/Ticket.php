@@ -75,11 +75,17 @@ class Ticket extends Model
         return $this->belongsTo(Client::class, 'cliente_id');
     }
 
+    /**
+     * @return BelongsTo<Lugar, $this>
+     */
     public function lugarOrigen(): BelongsTo
     {
         return $this->belongsTo(Lugar::class, 'lugar_origen_id');
     }
 
+    /**
+     * @return BelongsTo<Lugar, $this>
+     */
     public function lugarDestino(): BelongsTo
     {
         return $this->belongsTo(Lugar::class, 'lugar_destino_id');

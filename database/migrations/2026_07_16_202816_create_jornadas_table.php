@@ -24,7 +24,13 @@ return new class extends Migration
             $table->timestamp('cerrado_en')->nullable();
             $table->timestamps();
         });
-        DB::statement('ALTER TABLE gps_tracks MODIFY trip_id BIGINT UNSIGNED NULL');
+        if (DB::getDriverName() === 'sqlite') {
+            Schema::table('gps_tracks', function (Blueprint $table) {
+                $table->unsignedBigInteger('trip_id')->nullable()->change();
+            });
+        } else {
+            DB::statement('ALTER TABLE gps_tracks MODIFY trip_id BIGINT UNSIGNED NULL');
+        }
 
         Schema::table('gps_tracks', function (Blueprint $table) {
             $table->foreignId('jornada_id')->nullable()->after('trip_id')->constrained('jornadas')->cascadeOnDelete();

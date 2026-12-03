@@ -12,11 +12,21 @@ return new class extends Migration
      */
     public function up(): void
     {
-        DB::statement('ALTER TABLE packages MODIFY trip_id BIGINT UNSIGNED NULL');
-        DB::statement('ALTER TABLE packages MODIFY remitente_nombre VARCHAR(255) NULL');
-        DB::statement('ALTER TABLE packages MODIFY destinatario_nombre VARCHAR(255) NULL');
-        DB::statement("ALTER TABLE packages MODIFY estado ENUM('pendiente','en_transito','entregado','anulado') DEFAULT 'pendiente'");
-        DB::statement("ALTER TABLE packages MODIFY estado_pago ENUM('pagado','por_cobrar','anulado') DEFAULT 'pagado'");
+        if (DB::getDriverName() === 'sqlite') {
+            Schema::table('packages', function (Blueprint $table) {
+                $table->unsignedBigInteger('trip_id')->nullable()->change();
+                $table->string('remitente_nombre')->nullable()->change();
+                $table->string('destinatario_nombre')->nullable()->change();
+                $table->string('estado', 30)->default('pendiente')->change();
+                $table->string('estado_pago', 30)->default('pagado')->change();
+            });
+        } else {
+            DB::statement('ALTER TABLE packages MODIFY trip_id BIGINT UNSIGNED NULL');
+            DB::statement('ALTER TABLE packages MODIFY remitente_nombre VARCHAR(255) NULL');
+            DB::statement('ALTER TABLE packages MODIFY destinatario_nombre VARCHAR(255) NULL');
+            DB::statement("ALTER TABLE packages MODIFY estado ENUM('pendiente','en_transito','entregado','anulado') DEFAULT 'pendiente'");
+            DB::statement("ALTER TABLE packages MODIFY estado_pago ENUM('pagado','por_cobrar','anulado') DEFAULT 'pagado'");
+        }
 
         Schema::table('packages', function (Blueprint $table) {
             $table->foreignId('cliente_remitente_id')->nullable()->after('user_id')->constrained('clients')->nullOnDelete();

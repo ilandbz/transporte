@@ -5,17 +5,18 @@
 
 ---
 
-## Estado del proyecto al 08/07/2026
+## Estado del proyecto
 
 ### ✅ BACKEND COMPLETADO Y VERIFICADO
-- 12+ rutas API `/api/v1/` con `auth:sanctum` ✅
+- Rutas API `/api/v1/` con `auth:sanctum` y middleware `admin` (`EnsureUserIsAdmin`) para endpoints exclusivos de administrador ✅
 - Auth móvil: `POST /api/v1/auth/login` → token Bearer ✅
-- 13+ modelos Eloquent completos (incluyendo Branch, Package, Client, etc.) ✅
-- 5 Services (SunatGreenterService completo con Greenter y modo contingencia) ✅
+- Modelos Eloquent completos (incluyendo `Branch`, `Package`, `Client`, `Lugar`, `Jornada`, `GpsTrack`, etc.) ✅
+- Services (`SunatGreenterService`, `TicketService`, `AdminDashboardService`, `ClienteService`, `GpsTrackingService`, `SyncService`, `DniRucApiService`) ✅
 - SUNAT Beta: Boletas/Facturas aceptadas (CDR code 0) ✅
 - Certificado: `certs/cert.pem` ✅
 - Jobs de procesamiento en cola (`SyncBatchJob`) para facturación asíncrona ✅
 - Soporte Multi-Sucursal (Branches) manejado por Middleware y Sesión global para admins ✅
+- Endpoints administrativos para Dashboard móvil (`shinhua_app`): dashboard KPI en SQL (`America/Lima`), jornadas activas con última posición GPS y resumen de cupos diarios de conductores ✅
 
 ### ✅ DASHBOARD WEB — FALCON BOOTSTRAP 5 ACTIVO
 - Falcon v3.16.0 en `/public/vendor/falcon/` ✅
@@ -50,7 +51,7 @@
 | Modales | Bootstrap Modal nativo + SweetAlert2 |
 | Sidebar | Falcon `navbar-vertical` nativo |
 | SUNAT | Greenter (Beta verificado, cert.pem) |
-| DB local | SQLite (Herd) |
+| DB local | MySQL / SQLite (testing `:memory:`) |
 | Package manager | **pnpm** o **yarn** — NUNCA npm |
 
 ---
@@ -103,7 +104,7 @@ img/                     ← imágenes Falcon
 ## Reglas para código Vue con Falcon
 
 ```
-✅ USAR:  btn btn-primary, btn-success, card, table table-hover
+✅ USAR:  btn btn-primary, btn btn-success, card, table table-hover
 ✅ USAR:  badge bg-success, bg-danger, bg-warning
 ✅ USAR:  <i class="fas fa-bus"></i> para iconos
 ✅ USAR:  Swal.fire({...}) para confirmaciones
@@ -161,9 +162,47 @@ SOL Beta:  20603371292MODDATOS / moddatos
 - Existe un `SyncBatchJob` que procesa los documentos pendientes en segundo plano (`queue:work`).
 - Si el Job falla, o por decisión administrativa, en el **Panel de Facturación** (SyncPanel) existe la opción "Forzar Sincronización Global" para reintentar masivamente la emisión de todos los documentos pendientes.
 
-## Rutas API Actuales (outes/api.php)
+---
 
-`php
+## Endpoints Administrativos Móvil (`/api/v1/admin/...`)
+
+Todos los endpoints del Panel Administrador requieren `Authorization: Bearer <token>` (Sanctum) y rol estrictamente `admin` (middleware `admin`, devuelve `403 Forbidden` para `conductor`/`counter`). Todos los cálculos de fechas y "hoy" utilizan zona horaria **`America/Lima`** y todos los montos se devuelven como números (`float`/`double`, `JSON_PRESERVE_ZERO_FRACTION`), en español `snake_case`.
+
+### `GET /api/v1/admin/dashboard`
+- **Query opcional:** `?fecha=YYYY-MM-DD` (por defecto hoy en `America/Lima`).
+- **Controlador / Servicio:** `AdminDashboardController@dashboard` → `AdminDashboardService::obtenerDashboard()`.
+- **Respuesta JSON:**
+  - `fecha`: fecha evaluada (`YYYY-MM-DD`).
+  - `resumen_hoy`: `recaudacion_total`, `recaudacion_pasajes`, `recaudacion_encomiendas_pagadas`, `pasajes_emitidos`, `pasajes_anulados`, `encomiendas_registradas`, `encomiendas_en_transito`, `encomiendas_por_cobrar_cantidad`, `encomiendas_por_cobrar_monto` (excluye anulados de recaudación).
+  - `comparativa_ayer`: `recaudacion_total_ayer`, `variacion_porcentual`.
+  - `operacion`: `vehiculos_activos`, `jornadas_activas`, `conductores_activos`, `lugares_activos`, `lugares_total`.
+  - `por_metodo_pago`: `efectivo`, `yape`, `plin`, `transferencia`.
+  - `por_tipo_documento`: `BOLETA`, `FACTURA`, `TICKET_INTERNO` (cada uno con `cantidad` y `monto`).
+  - `sunat_pendientes`: `cpe_pendientes_envio`, `cpe_rechazados`.
+  - `ultimos_pasajes`: máximo 5 pasajes más recientes del día (`id`, `tipo_documento`, `numero_completo`, `nombre_pasajero`, `origen_tramo`, `destino_tramo`, `precio`, `metodo_pago`, `estado`, `emitido_en` en `-05:00`).
+
+### `GET /api/v1/admin/jornadas/activas`
+- **Controlador / Servicio:** `AdminDashboardController@jornadasActivas` → `AdminDashboardService::obtenerJornadasActivas()`.
+- Devuelve todas las jornadas con `estado = 'activa'`, incluyendo `id`, `conductor` (`id`, `name`), `vehicle` (`id`, `placa`, `marca`, `modelo`), `iniciada_en` (ISO-8601 `-05:00`) y `ultima_posicion` (`lat`, `lng`, `velocidad_kmh`, `registrado_en`, o `null` si aún no registra GPS).
+
+### `GET /api/v1/admin/conductores/resumen`
+- **Query opcional:** `?fecha=YYYY-MM-DD` (por defecto hoy en `America/Lima`).
+- **Controlador / Servicio:** `AdminDashboardController@resumenConductores` → `AdminDashboardService::obtenerResumenConductores()`.
+- Devuelve la lista del estado del cupo diario de cada conductor (`conductor_id`, `nombre`, `tickets_emitidos`, `tickets_restantes`, `limite_tickets`, `monto_acumulado`, `monto_disponible`, `limite_monto`, `puede_vender`), excluyendo tickets anulados.
+
+### Filtros retrocompatibles en `GET /api/v1/tickets` y `GET /api/v1/packages`
+Sin filtros devuelven el array plano habitual (hasta 200 registros). Soportan opcionalmente:
+- `?mine=1` (filtra por `user_id` autenticado)
+- `?fecha=YYYY-MM-DD` (día completo en `America/Lima`)
+- `?desde=YYYY-MM-DD&hasta=YYYY-MM-DD` (rango inclusivo en `America/Lima`)
+- `?estado=...` (ej. `confirmado`, `anulado`, `en_transito`, `entregado`)
+- `?limit=50` (1 a 500; por defecto 200)
+
+---
+
+## Rutas API Actuales (`routes/api.php`)
+
+```php
 Route::prefix('v1')->group(function () {
     Route::post('auth/login', [AuthController::class, 'login']);
 });
@@ -171,33 +210,75 @@ Route::prefix('v1')->group(function () {
 Route::prefix('v1')->middleware('auth:sanctum')->group(function () {
     Route::post('auth/logout', [AuthController::class, 'logout']);
     Route::get('auth/me', [AuthController::class, 'me']);
+    Route::post('auth/change-password', [AuthController::class, 'changePassword']);
 
-    // Cat�logo
+    // Catálogo
     Route::get('routes', [CatalogController::class, 'routes']);
     Route::get('vehicles', [CatalogController::class, 'vehicles']);
     Route::get('branches', [CatalogController::class, 'branches']);
+    Route::get('conductores', [CatalogController::class, 'conductores']);
+
+    Route::get('ubigeo/departamentos', [UbigeoController::class, 'departamentos']);
+    Route::get('ubigeo/departamentos/{departamento}/provincias', [UbigeoController::class, 'provincias']);
+    Route::get('ubigeo/provincias/{provincia}/distritos', [UbigeoController::class, 'distritos']);
+
+    // Lugares
+    Route::get('lugares', [LugarController::class, 'index']);
+
+    // Jornadas (GPS simplificado)
+    Route::get('jornadas', [JornadaController::class, 'index']);
+    Route::post('jornadas', [JornadaController::class, 'store']);
+    Route::patch('jornadas/{jornada}/cerrar', [JornadaController::class, 'cerrar']);
+    Route::post('jornadas/{jornada}/gps', [JornadaController::class, 'storeGps']);
+    Route::get('jornadas/{jornada}/gps', [JornadaController::class, 'gps']);
+
+    // Panel Administrador (solo rol admin)
+    Route::prefix('admin')->middleware('admin')->group(function () {
+        Route::get('dashboard', [AdminDashboardController::class, 'dashboard']);
+        Route::get('jornadas/activas', [AdminDashboardController::class, 'jornadasActivas']);
+        Route::get('conductores/resumen', [AdminDashboardController::class, 'resumenConductores']);
+    });
+
+    Route::get('admin/routes', [RouteManagementController::class, 'index']);
+    Route::post('admin/routes', [RouteManagementController::class, 'store']);
+    Route::patch('admin/routes/{route}/toggle', [RouteManagementController::class, 'toggleActivo']);
+    Route::post('admin/routes/{route}/tariffs', [RouteManagementController::class, 'storeTariff']);
+    Route::put('admin/routes/tariffs/{tariff}', [RouteManagementController::class, 'updateTariff']);
+    Route::delete('admin/routes/tariffs/{tariff}', [RouteManagementController::class, 'destroyTariff']);
+
+    Route::get('admin/lugares', [LugarController::class, 'adminIndex']);
+    Route::post('admin/lugares', [LugarController::class, 'store']);
+    Route::patch('admin/lugares/{lugar}/toggle', [LugarController::class, 'toggle']);
 
     // Viajes (manifiestos)
     Route::get('trips', [TripController::class, 'index']);
     Route::post('trips', [TripController::class, 'store']);
     Route::get('trips/{trip}', [TripController::class, 'show']);
     Route::patch('trips/{trip}/close', [TripController::class, 'close']);
+    Route::patch('trips/{trip}/start', [TripController::class, 'start']);
     Route::get('trips/{trip}/seats', [TripController::class, 'seats']);
+    Route::get('trips/{trip}/tickets', [TripController::class, 'tickets']);
+    Route::get('trips/{trip}/packages', [TripController::class, 'packages']);
+    Route::get('trips/{trip}/gps', [TripController::class, 'gps']);
     Route::post('trips/{trip}/gps', [GpsController::class, 'store']);
 
-    // Pasajes
+    // Pasajes (soporta ?mine=1, ?fecha=, ?desde=, ?hasta=, ?estado=, ?limit=)
+    Route::get('tickets', [TicketController::class, 'index']);
+    Route::get('tickets/resumen-conductor', [TicketController::class, 'resumenConductor']);
     Route::post('tickets', [TicketController::class, 'store']);
     Route::get('tickets/{ticket}', [TicketController::class, 'show']);
+    Route::get('tickets/{ticket}/pdf', [TicketController::class, 'pdf']);
     Route::patch('tickets/{ticket}/anular', [TicketController::class, 'anular']);
 
-    // Encomiendas
+    // Encomiendas (soporta ?mine=1, ?fecha=, ?desde=, ?hasta=, ?estado=, ?limit=)
+    Route::get('packages', [PackageController::class, 'index']);
     Route::post('packages', [PackageController::class, 'store']);
     Route::get('packages/{package}/qr', [PackageController::class, 'qr']);
     Route::patch('packages/{package}/deliver', [PackageController::class, 'deliver']);
     Route::patch('packages/{package}', [PackageController::class, 'update']);
     Route::patch('packages/{package}/anular', [PackageController::class, 'anular']);
 
-    // Sincronizaci�n offline
+    // Sincronización offline
     Route::post('sync/batch', [SyncController::class, 'batch']);
     Route::get('sync/status', [SyncStatusController::class, 'status']);
     Route::get('sync/errors', [SyncStatusController::class, 'errors']);
@@ -206,11 +287,10 @@ Route::prefix('v1')->middleware('auth:sanctum')->group(function () {
     Route::get('consulta/dni/{dni}', [ConsultaController::class, 'dni']);
     Route::get('consulta/ruc/{ruc}', [ConsultaController::class, 'ruc']);
 
-    // Rutas de prueba SUNAT � eliminar en producci�n
+    // Rutas de prueba SUNAT — eliminar en producción
     Route::prefix('test')->group(function () {
         Route::get('sunat/conexion', [TestSunatController::class, 'conexion']);
         Route::post('sunat/boleta/{ticket}', [TestSunatController::class, 'boleta']);
     });
 });
-`
-
+```

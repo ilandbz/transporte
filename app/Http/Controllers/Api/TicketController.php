@@ -3,8 +3,10 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Http\Requests\Api\ListadoDocumentosRequest;
 use App\Http\Resources\TicketResource;
 use App\Models\Ticket;
+use App\Services\AdminDashboardService;
 use App\Services\TicketService;
 use App\Services\SunatGreenterService;
 use Illuminate\Http\Request;
@@ -18,19 +20,24 @@ class TicketController extends Controller
 {
     public function __construct(
         private TicketService $ticketService,
-        private SunatGreenterService $greenter
+        private SunatGreenterService $greenter,
+        private AdminDashboardService $dashboardService,
     ) {}
 
-    // GET /api/v1/tickets?mine=1 — Historial de pasajes
-    public function index(Request $request): JsonResponse
+    // GET /api/v1/tickets?mine=1&fecha=YYYY-MM-DD&desde=...&hasta=...&estado=...&limit=50 — Historial de pasajes
+    public function index(ListadoDocumentosRequest $request): JsonResponse
     {
+        $filtros = $request->validated();
         $query = Ticket::with(['lugarOrigen', 'lugarDestino'])->orderBy('created_at', 'desc');
 
         if ($request->boolean('mine')) {
             $query->where('user_id', auth()->id());
         }
 
-        return response()->json(TicketResource::collection($query->limit(200)->get()));
+        $this->dashboardService->aplicarFiltrosListado($query, $filtros);
+        $limit = isset($filtros['limit']) ? (int) $filtros['limit'] : 200;
+
+        return response()->json(TicketResource::collection($query->limit($limit)->get()));
     }
 
     // GET /api/v1/tickets/resumen-conductor — Consultar cupo y límites diarios
