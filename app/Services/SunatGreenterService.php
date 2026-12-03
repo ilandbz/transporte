@@ -61,6 +61,15 @@ class SunatGreenterService
     }
 
     /**
+     * Indica si el servicio corre en modo prueba (unit test o instancia See mockeada),
+     * para evitar esperas sleep() y lecturas del directorio storage/app/cpe/ de producción.
+     */
+    private function enModoPrueba(): bool
+    {
+        return $this->customSee || app()->runningUnitTests();
+    }
+
+    /**
      * Reinicia la instancia See (si no fue inyectada) para abrir una conexión SOAP/TLS
      * nueva y evitar fallos HTTP transitorios por sockets Keep-Alive cerrados por SUNAT.
      */
@@ -828,7 +837,7 @@ class SunatGreenterService
         $max = max($max, $enCache);
 
         // 4) Archivos XML existentes en storage/app/cpe/ (evita colisiones con envíos previos)
-        if (!app()->runningUnitTests()) {
+        if (!$this->enModoPrueba()) {
             $ruc = (string) config('greenter.ruc');
             $dir = storage_path('app/cpe');
             if ($ruc !== '' && is_dir($dir)) {
@@ -910,7 +919,7 @@ class SunatGreenterService
                 ) {
                     Log::warning("Greenter HTTP transitorio en NC {$note->getName()} (intento " . ($intentoHttp + 1) . "): [{$errorCode}] {$errorMsg}");
                     $this->resetSee();
-                    if (!app()->runningUnitTests()) {
+                    if (!$this->enModoPrueba()) {
                         sleep(1);
                     }
                     continue;
@@ -1042,7 +1051,7 @@ class SunatGreenterService
                     ) {
                         Log::warning("Greenter HTTP transitorio al enviar baja {$documento->getName()} (intento " . ($intentoHttp + 1) . "): [{$errorCode}] {$errorMsg}");
                         $this->resetSee();
-                        if (!app()->runningUnitTests()) {
+                        if (!$this->enModoPrueba()) {
                             sleep(1);
                         }
                         continue;
@@ -1094,7 +1103,7 @@ class SunatGreenterService
                     $ultimoErrorHttpEnStatus = false;
 
                     if ($statusResult && (int) $statusResult->getCode() === 98) {
-                        if ($intento < self::MAX_REINTENTOS_HTTP - 1 && !app()->runningUnitTests()) {
+                        if ($intento < self::MAX_REINTENTOS_HTTP - 1 && !$this->enModoPrueba()) {
                             sleep(2);
                         }
                         continue;
@@ -1110,7 +1119,7 @@ class SunatGreenterService
                         $ultimoErrorHttpEnStatus = true;
                         Log::warning("Greenter HTTP transitorio en getStatus({$ticketSunat}) (intento " . ($intento + 1) . "): [{$statusErrorCode}] {$statusErrorMsg}");
                         $this->resetSee();
-                        if ($intento < self::MAX_REINTENTOS_HTTP - 1 && !app()->runningUnitTests()) {
+                        if ($intento < self::MAX_REINTENTOS_HTTP - 1 && !$this->enModoPrueba()) {
                             sleep(1);
                         }
                         continue;
