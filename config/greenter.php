@@ -11,6 +11,8 @@ return [
     'produccion'       => filter_var(env('GREENTER_PRODUCCION', false), FILTER_VALIDATE_BOOLEAN),
     'serie_boleta'     => env('GREENTER_SERIE_BOLETA', 'B001'),
     'serie_factura'    => env('GREENTER_SERIE_FACTURA', 'F001'),
+    'serie_nc_boleta'  => env('GREENTER_SERIE_NC_BOLETA', 'BC01'),
+    'serie_nc_factura' => env('GREENTER_SERIE_NC_FACTURA', 'FC01'),
     'serie_gre'        => env('GREENTER_SERIE_GRE', 'T001'),
 
     // Afectación IGV para pasajes (Catálogo N°07 SUNAT):

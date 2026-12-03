@@ -22,6 +22,13 @@ class SyncBatchJob implements ShouldQueue
 
     public function handle(SunatGreenterService $greenter): void
     {
+        $this->ticket->refresh();
+
+        // Evitar reenviar a SUNAT comprobantes que fueron anulados localmente o ya anulados
+        if ($this->ticket->estado === 'anulado' || $this->ticket->estado_sunat === 'anulado_local') {
+            return;
+        }
+
         try {
             $tipoDocumento = $this->ticket->tipo_documento === 'FACTURA' ? 'FACTURA' : 'BOLETA';
             $resultado = $tipoDocumento === 'FACTURA'

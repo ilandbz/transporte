@@ -41,8 +41,8 @@ class BillingController extends Controller
         // Stats del header
         $stats = [
             'aceptados'      => Ticket::where('cdr_status', '0')->count(),
-            'rechazados'     => Ticket::whereNotNull('cdr_status')->where('cdr_status','!=','0')->count(),
-            'pendientes'     => Ticket::whereNull('cdr_status')->where('tipo_documento','!=','TICKET_INTERNO')->count(),
+            'rechazados'     => Ticket::whereRaw("COALESCE(estado, '') != 'anulado'")->whereNotNull('cdr_status')->where('cdr_status','!=','0')->count(),
+            'pendientes'     => Ticket::whereRaw("COALESCE(estado, '') != 'anulado'")->whereNull('cdr_status')->where('tipo_documento','!=','TICKET_INTERNO')->count(),
             'tickets_intern' => Ticket::where('tipo_documento','TICKET_INTERNO')->count(),
         ];
 
@@ -51,6 +51,10 @@ class BillingController extends Controller
 
     public function reintentarCpe(Ticket $ticket)
     {
+        if ($ticket->estado === 'anulado' || $ticket->estado_sunat === 'anulado_local') {
+            return back()->with('error', 'No se puede reenviar a SUNAT un comprobante anulado.');
+        }
+
         if ($ticket->tipo_documento === 'TICKET_INTERNO') {
             $ticket->update(['tipo_documento' => 'BOLETA']);
         }

@@ -2,15 +2,21 @@
 
 namespace App\Services;
 
+use App\Models\CpeError;
 use App\Models\Lugar;
 use App\Models\Ticket;
 use App\Models\Trip;
 use App\Models\User;
+use Carbon\Carbon;
 use DomainException;
+use Illuminate\Auth\Access\AuthorizationException;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
 
 class TicketService
 {
+    public const TZ_PERU = 'America/Lima';
+
     public function __construct(
         private SunatGreenterService $greenter,
         private ClienteService $clienteService,
@@ -43,23 +49,36 @@ class TicketService
     }
 
     /**
-     * Retorna el estado y cupo disponible para el conductor en el día actual.
+     * Retorna el estado y cupo disponible para el conductor en el día actual (America/Lima).
      */
     public function obtenerResumenConductorHoy(User $user): array
     {
-        $hoy = today();
+        $appTz = (string) (config('app.timezone') ?: 'UTC');
+        $hoyLima = Carbon::now(self::TZ_PERU)->startOfDay();
+        $inicioHoy = $hoyLima->copy()->setTimezone($appTz)->format('Y-m-d H:i:s');
+        $finHoy = $hoyLima->copy()->addDay()->setTimezone($appTz)->format('Y-m-d H:i:s');
 
         $stats = Ticket::where('user_id', $user->id)
-            ->whereDate('created_at', $hoy)
-            ->where('estado', '!=', 'anulado')
+            ->where(function (Builder $q) use ($inicioHoy, $finHoy): void {
+                $q->where(function (Builder $qEmitido) use ($inicioHoy, $finHoy): void {
+                    $qEmitido->whereNotNull('emitido_en')
+                        ->where('emitido_en', '>=', $inicioHoy)
+                        ->where('emitido_en', '<', $finHoy);
+                })->orWhere(function (Builder $qCreated) use ($inicioHoy, $finHoy): void {
+                    $qCreated->whereNull('emitido_en')
+                        ->where('created_at', '>=', $inicioHoy)
+                        ->where('created_at', '<', $finHoy);
+                });
+            })
+            ->whereRaw("COALESCE(estado, '') != 'anulado'")
             ->selectRaw('COUNT(*) as total_tickets, COALESCE(SUM(precio), 0) as total_monto')
             ->first();
 
         $emitidos = (int) ($stats->total_tickets ?? 0);
-        $monto    = (float) ($stats->total_monto ?? 0.0);
+        $monto    = round((float) ($stats->total_monto ?? 0.0), 2);
 
-        $maxTickets = config('transporte.conductor.max_tickets_diarios', 10);
-        $maxMonto   = config('transporte.conductor.max_monto_diario', 600.00);
+        $maxTickets = (int) config('transporte.conductor.max_tickets_diarios', 10);
+        $maxMonto   = round((float) config('transporte.conductor.max_monto_diario', 600.00), 2);
 
         return [
             'tickets_emitidos'  => $emitidos,
@@ -197,5 +216,164 @@ class TicketService
 
             return $ticket->fresh();
         });
+    }
+
+    /**
+     * Anula un comprobante aplicando control de permisos por rol, idempotencia
+     * y flujo fiscal SUNAT (RA/RC dentro de 7 días o Nota de Crédito tipo 07 motivo 01).
+     *
+     * @return array{ticket: Ticket, message: string}
+     *
+     * @throws AuthorizationException
+     * @throws DomainException
+     */
+    public function anular(Ticket $ticket, User $actor, string $motivo): array
+    {
+        $this->validarPermisoAnulacion($ticket, $actor);
+
+        if ($ticket->estado === 'anulado') {
+            throw new DomainException('Este comprobante ya se encuentra anulado.');
+        }
+
+        $motivoLimpio = trim($motivo);
+        $ahora = now();
+
+        // Caso 1: Ticket interno (no es comprobante electrónico SUNAT)
+        if ($ticket->tipo_documento === 'TICKET_INTERNO') {
+            $ticket->update([
+                'estado'           => 'anulado',
+                'motivo_anulacion' => $motivoLimpio,
+                'anulado_por'      => $actor->id,
+                'anulado_en'       => $ahora,
+                'estado_sunat'     => null,
+            ]);
+
+            $this->liberarAsientoSiCorresponde($ticket);
+
+            return [
+                'ticket'  => $ticket->fresh(),
+                'message' => 'Ticket interno anulado correctamente.',
+            ];
+        }
+
+        // Caso 2: BOLETA / FACTURA no aceptada por SUNAT (pendiente, rechazada o no enviada)
+        $aceptadoSunat = in_array($ticket->tipo_documento, ['BOLETA', 'FACTURA'], true)
+            && $ticket->cdr_status === '0'
+            && !empty($ticket->serie_cpe)
+            && $ticket->correlativo_cpe !== null;
+
+        if (!$aceptadoSunat) {
+            $ticket->update([
+                'estado'           => 'anulado',
+                'motivo_anulacion' => $motivoLimpio,
+                'anulado_por'      => $actor->id,
+                'anulado_en'       => $ahora,
+                'estado_sunat'     => 'anulado_local',
+            ]);
+
+            $this->liberarAsientoSiCorresponde($ticket);
+
+            $etiqueta = $ticket->tipo_documento === 'FACTURA' ? 'Factura' : 'Boleta';
+            $identificador = $ticket->serie_cpe ? " {$ticket->numero_completo}" : '';
+
+            return [
+                'ticket'  => $ticket->fresh(),
+                'message' => "{$etiqueta}{$identificador} anulada localmente (no fue aceptada por SUNAT).",
+            ];
+        }
+
+        // Caso 3: BOLETA / FACTURA ya aceptada por SUNAT -> RA/RC (<= 7 días) o Nota de Crédito 07 (> 7 días)
+        $res = $this->greenter->anularComprobante($ticket, $motivoLimpio);
+
+        if (!($res['status'] ?? false)) {
+            $detalleError = (string) ($res['error'] ?? $res['descripcion'] ?? 'Error desconocido en SUNAT');
+
+            // Registrar rechazo sin marcar el comprobante como anulado ni alterar cdr_status original
+            $ticket->update([
+                'estado_sunat' => 'baja_rechazada',
+            ]);
+
+            CpeError::create([
+                'documento_type'  => Ticket::class,
+                'documento_id'    => $ticket->id,
+                'error_mensaje'   => "Rechazo anulación SUNAT: {$detalleError}",
+                'payload_enviado' => [
+                    'accion' => 'anular',
+                    'motivo' => $motivoLimpio,
+                    'cdr'    => $res['cdr'] ?? null,
+                ],
+                'intentos'        => 1,
+                'ultimo_intento'  => $ahora,
+            ]);
+
+            throw new DomainException("SUNAT rechazó la anulación: {$detalleError}");
+        }
+
+        $estadoSunat = (string) ($res['estado_sunat'] ?? 'baja_aceptada');
+
+        $ticket->update([
+            'estado'              => 'anulado',
+            'motivo_anulacion'    => $motivoLimpio,
+            'anulado_por'         => $actor->id,
+            'anulado_en'          => $ahora,
+            'estado_sunat'        => $estadoSunat,
+            'documento_baja'      => $res['documento_baja'] ?? null,
+            'nota_credito_numero' => $res['nota_credito_numero'] ?? null,
+            'cdr_descripcion'     => $res['descripcion'] ?? $ticket->cdr_descripcion,
+        ]);
+
+        $this->liberarAsientoSiCorresponde($ticket);
+
+        $ticketActualizado = $ticket->fresh();
+        $etiqueta = $ticketActualizado->tipo_documento === 'FACTURA' ? 'Factura' : 'Boleta';
+        $numero = $ticketActualizado->numero_completo;
+
+        $mensaje = match ($estadoSunat) {
+            'nc_emitida'    => "{$etiqueta} {$numero} anulada correctamente (Nota de Crédito {$ticketActualizado->nota_credito_numero} emitida en SUNAT).",
+            'baja_enviada'  => "{$etiqueta} {$numero} anulada correctamente (enviada a baja SUNAT).",
+            default         => "{$etiqueta} {$numero} anulada correctamente (baja aceptada por SUNAT).",
+        };
+
+        return [
+            'ticket'  => $ticketActualizado,
+            'message' => $mensaje,
+        ];
+    }
+
+    /**
+     * Valida permisos de anulación por rol:
+     * - admin: puede anular cualquier comprobante de la empresa.
+     * - conductor / counter: solo sus propios comprobantes emitidos el mismo día (America/Lima).
+     *
+     * @throws AuthorizationException
+     */
+    private function validarPermisoAnulacion(Ticket $ticket, User $actor): void
+    {
+        if ($actor->role === 'admin') {
+            return;
+        }
+
+        $esPropio = (int) $ticket->user_id === (int) $actor->id;
+
+        $fechaEmisionLima = ($ticket->emitido_en ?? $ticket->created_at)
+            ?->copy()
+            ->setTimezone(self::TZ_PERU)
+            ->toDateString();
+
+        $hoyLima = Carbon::now(self::TZ_PERU)->toDateString();
+        $esMismoDia = $fechaEmisionLima !== null && $fechaEmisionLima === $hoyLima;
+
+        if (!$esPropio || !$esMismoDia) {
+            throw new AuthorizationException(
+                'Solo un administrador puede anular comprobantes de fechas anteriores o de otro usuario.'
+            );
+        }
+    }
+
+    private function liberarAsientoSiCorresponde(Ticket $ticket): void
+    {
+        if ($ticket->trip && $ticket->numero_asiento !== null) {
+            $ticket->trip->liberarAsiento((int) $ticket->numero_asiento);
+        }
     }
 }

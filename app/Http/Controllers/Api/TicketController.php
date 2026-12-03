@@ -3,12 +3,16 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Http\Requests\Api\AnularTicketRequest;
 use App\Http\Requests\Api\ListadoDocumentosRequest;
 use App\Http\Resources\TicketResource;
 use App\Models\Ticket;
+use App\Models\User;
 use App\Services\AdminDashboardService;
 use App\Services\TicketService;
 use App\Services\SunatGreenterService;
+use DomainException;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Http\Request;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Response;
@@ -152,40 +156,26 @@ class TicketController extends Controller
     }
 
     // PATCH /api/v1/tickets/{ticket}/anular
-    public function anular(Request $request, Ticket $ticket): JsonResponse
+    public function anular(AnularTicketRequest $request, Ticket $ticket): JsonResponse
     {
-        $validated = $request->validate([
-            'motivo' => 'required|string|min:3|max:100',
-        ]);
+        try {
+            /** @var User $actor */
+            $actor = $request->user();
+            $resultado = $this->ticketService->anular(
+                $ticket,
+                $actor,
+                (string) $request->validated('motivo'),
+            );
 
-        if ($ticket->estado === 'anulado') {
-            return response()->json(['error' => 'El ticket ya está anulado.'], 400);
-        }
-
-        if (!in_array($ticket->tipo_documento, ['BOLETA', 'FACTURA']) || !$ticket->sincronizado || !$ticket->serie_cpe) {
-            // Anulación interna (no requiere Greenter baja)
-            $ticket->update([
-                'estado' => 'anulado',
+            return response()->json([
+                'ok'      => true,
+                'message' => $resultado['message'],
+                'ticket'  => new TicketResource($resultado['ticket']),
             ]);
-            $ticket->trip?->liberarAsiento($ticket->numero_asiento);
-            return response()->json(new TicketResource($ticket));
+        } catch (AuthorizationException $e) {
+            return response()->json(['error' => $e->getMessage()], 403);
+        } catch (DomainException $e) {
+            return response()->json(['error' => $e->getMessage()], 422);
         }
-
-        // Anulación con SUNAT (Comunicación de baja)
-        $res = $this->greenter->anularComprobante($ticket, $validated['motivo']);
-
-        if ($res['status']) {
-            $ticket->update([
-                'estado' => 'anulado',
-                'cdr_status' => $res['cdr'],
-                'cdr_descripcion' => $res['descripcion'],
-            ]);
-            $ticket->trip?->liberarAsiento($ticket->numero_asiento);
-            return response()->json(new TicketResource($ticket));
-        }
-
-        return response()->json([
-            'error' => 'Error al comunicar baja a SUNAT: ' . ($res['error'] ?? $res['descripcion'] ?? 'Error desconocido')
-        ], 500);
     }
 }

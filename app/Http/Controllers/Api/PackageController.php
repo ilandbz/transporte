@@ -3,12 +3,17 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Http\Requests\Api\AnularPackageRequest;
 use App\Http\Requests\Api\ListadoDocumentosRequest;
 use App\Http\Resources\PackageResource;
 use App\Models\Lugar;
 use App\Models\Package;
+use App\Models\User;
 use App\Services\AdminDashboardService;
 use App\Services\ClienteService;
+use App\Services\PackageService;
+use DomainException;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Http\Request;
 use Illuminate\Http\JsonResponse;
 
@@ -17,6 +22,7 @@ class PackageController extends Controller
     public function __construct(
         private ClienteService $clienteService,
         private AdminDashboardService $dashboardService,
+        private PackageService $packageService,
     ) {}
 
     // GET /api/v1/packages?mine=1&fecha=YYYY-MM-DD&desde=...&hasta=...&estado=...&limit=50 — Historial de encomiendas
@@ -156,21 +162,26 @@ class PackageController extends Controller
     }
 
     // PATCH /api/v1/packages/{package}/anular
-    public function anular(Request $request, Package $package): JsonResponse
+    public function anular(AnularPackageRequest $request, Package $package): JsonResponse
     {
-        if ($package->estado === 'entregado') {
-            return response()->json(['error' => 'No se puede anular una encomienda entregada.'], 400);
+        try {
+            /** @var User $actor */
+            $actor = $request->user();
+            $anulada = $this->packageService->anular(
+                $package,
+                $actor,
+                $request->validated('motivo'),
+            );
+
+            return response()->json([
+                'ok'      => true,
+                'message' => 'Encomienda anulada correctamente.',
+                'package' => new PackageResource($anulada),
+            ]);
+        } catch (AuthorizationException $e) {
+            return response()->json(['error' => $e->getMessage()], 403);
+        } catch (DomainException $e) {
+            return response()->json(['error' => $e->getMessage()], 422);
         }
-
-        if ($package->estado === 'anulado') {
-            return response()->json(['error' => 'La encomienda ya está anulada.'], 400);
-        }
-
-        $package->update([
-            'estado'      => 'anulado',
-            'estado_pago' => 'anulado',
-        ]);
-
-        return response()->json(new PackageResource($package));
     }
 }

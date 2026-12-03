@@ -32,6 +32,9 @@ class Package extends Model
         'precio',
         'qr_code',
         'estado',
+        'motivo_anulacion',
+        'anulado_por',
+        'anulado_en',
         'estado_pago',
         'entregado_en',
         'tipo_documento',
@@ -50,6 +53,7 @@ class Package extends Model
         'emitido_en'              => 'datetime',
         'sincronizado_en'         => 'datetime',
         'entregado_en'            => 'datetime',
+        'anulado_en'              => 'datetime',
     ];
 
     public function trip(): BelongsTo
@@ -92,9 +96,15 @@ class Package extends Model
         return $this->belongsTo(User::class, 'user_id');
     }
 
+    public function anuladoPor(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'anulado_por');
+    }
+
     public function scopePendienteSync(Builder $query): Builder
     {
-        return $query->where('sincronizado', false);
+        return $query->where('sincronizado', false)
+            ->whereRaw("COALESCE(estado, '') != 'anulado'");
     }
 
     public function scopePendienteEntrega(Builder $query): Builder

@@ -685,7 +685,9 @@ class AdminDashboardTest extends TestCase
         ]);
 
         $response->assertOk()
-            ->assertJsonPath('estado', 'anulado');
+            ->assertJsonPath('ok', true)
+            ->assertJsonPath('ticket.estado', 'anulado')
+            ->assertJsonPath('ticket.motivo_anulacion', 'Error de digitacion del pasajero');
 
         $ticket->refresh();
         $this->assertSame('anulado', $ticket->estado);

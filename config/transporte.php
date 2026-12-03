@@ -38,6 +38,10 @@ return [
 
         // Días máximos permitidos por SUNAT hacia atrás para fecha de emisión
         'dias_maximos_retroactivos'   => (int) env('SUNAT_DIAS_MAX_RETROACTIVOS', 3),
+
+        // Plazo en días calendario para Comunicación de Baja (RA) / Resumen Diario (RC);
+        // pasado este plazo se debe emitir Nota de Crédito Electrónica (tipo 07, motivo 01)
+        'dias_maximos_baja'           => (int) env('SUNAT_DIAS_MAX_BAJA', 7),
     ],
 
 ];

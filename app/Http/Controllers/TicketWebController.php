@@ -2,8 +2,11 @@
 
 namespace App\Http\Controllers;
 
+use App\Http\Requests\Api\AnularTicketRequest;
 use App\Models\Ticket;
 use App\Models\Client;
+use DomainException;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
 use Inertia\Response;
@@ -248,36 +251,18 @@ class TicketWebController extends Controller
         return back()->with('success', 'Reservación confirmada correctamente.');
     }
 
-    public function anular(Request $request, Ticket $ticket)
+    public function anular(AnularTicketRequest $request, Ticket $ticket)
     {
-        $validated = $request->validate([
-            'motivo' => 'required|string|min:3|max:100',
-        ]);
+        try {
+            $resultado = $this->ticketService->anular(
+                $ticket,
+                $request->user(),
+                (string) $request->validated('motivo'),
+            );
 
-        if ($ticket->estado === 'anulado') {
-            return back()->with('error', 'El ticket ya está anulado.');
+            return back()->with('success', $resultado['message']);
+        } catch (AuthorizationException|DomainException $e) {
+            return back()->with('error', $e->getMessage());
         }
-
-        if (!in_array($ticket->tipo_documento, ['BOLETA', 'FACTURA']) || !$ticket->sincronizado || !$ticket->serie_cpe) {
-            // Anulación interna (no requiere Greenter baja)
-            $ticket->update([
-                'estado' => 'anulado',
-            ]);
-            return back()->with('success', 'Ticket interno anulado correctamente.');
-        }
-
-        // Anulación con SUNAT (Comunicación de baja)
-        $res = $this->greenter->anularComprobante($ticket, $validated['motivo']);
-
-        if ($res['status']) {
-            $ticket->update([
-                'estado' => 'anulado',
-                'cdr_status' => $res['cdr'],
-                'cdr_descripcion' => $res['descripcion'],
-            ]);
-            return back()->with('success', 'Comprobante anulado y comunicado a SUNAT correctamente.');
-        }
-
-        return back()->with('error', 'Error al comunicar baja a SUNAT: ' . ($res['error'] ?? $res['descripcion'] ?? 'Error desconocido'));
     }
 }

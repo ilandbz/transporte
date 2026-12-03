@@ -33,6 +33,9 @@ class Ticket extends Model
         'precio',
         'estado_pago',
         'estado',
+        'motivo_anulacion',
+        'anulado_por',
+        'anulado_en',
         'metodo_pago',
         'tipo_documento',
         'documento_facturacion',
@@ -42,6 +45,9 @@ class Ticket extends Model
         'hash_cpe',
         'cdr_status',
         'cdr_descripcion',
+        'estado_sunat',
+        'documento_baja',
+        'nota_credito_numero',
         'sincronizado',
         'emitido_en_contingencia',
         'emitido_en',
@@ -56,6 +62,7 @@ class Ticket extends Model
         'emitido_en_contingencia' => 'boolean',
         'emitido_en'              => 'datetime',
         'sincronizado_en'         => 'datetime',
+        'anulado_en'              => 'datetime',
         'correlativo_cpe'         => 'integer',
     ];
 
@@ -101,10 +108,16 @@ class Ticket extends Model
         return $this->belongsTo(User::class, 'user_id');
     }
 
+    public function anuladoPor(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'anulado_por');
+    }
+
     // Scopes
     public function scopePendienteSync(Builder $query): Builder
     {
-        return $query->where('sincronizado', false);
+        return $query->where('sincronizado', false)
+            ->whereRaw("COALESCE(estado, '') != 'anulado'");
     }
 
     public function scopeContingencia(Builder $query): Builder

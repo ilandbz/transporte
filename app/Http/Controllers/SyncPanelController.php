@@ -10,7 +10,7 @@ class SyncPanelController extends Controller
 {
     public function index(): Response
     {
-        $pendientesPorConductor = Ticket::where('sincronizado', false)
+        $pendientesPorConductor = Ticket::pendienteSync()
             ->with('vendedor')
             ->get()
             ->groupBy('user_id')
@@ -38,14 +38,14 @@ class SyncPanelController extends Controller
 
         return Inertia::render('Billing/SyncPanel', [
             'pendientes'        => $pendientesPorConductor,
-            'total_pendientes'  => Ticket::where('sincronizado', false)->count(),
-            'monto_total'       => (float) Ticket::where('sincronizado', false)->sum('precio'),
+            'total_pendientes'  => Ticket::pendienteSync()->count(),
+            'monto_total'       => (float) Ticket::pendienteSync()->sum('precio'),
         ]);
     }
 
     public function forceSyncGlobal()
     {
-        $tickets = Ticket::where('sincronizado', false)->get();
+        $tickets = Ticket::pendienteSync()->get();
         
         foreach ($tickets as $ticket) {
             \App\Jobs\SyncBatchJob::dispatch($ticket);

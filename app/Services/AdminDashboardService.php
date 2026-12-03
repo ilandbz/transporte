@@ -131,7 +131,7 @@ class AdminDashboardService
             ->toBase()
             ->selectRaw("
                 COALESCE(SUM(CASE WHEN COALESCE(estado, '') != 'anulado' AND cdr_status IS NULL THEN 1 ELSE 0 END), 0) AS cpe_pendientes_envio,
-                COALESCE(SUM(CASE WHEN cdr_status IS NOT NULL AND cdr_status != '0' THEN 1 ELSE 0 END), 0) AS cpe_rechazados
+                COALESCE(SUM(CASE WHEN COALESCE(estado, '') != 'anulado' AND cdr_status IS NOT NULL AND cdr_status != '0' THEN 1 ELSE 0 END), 0) AS cpe_rechazados
             ")
             ->first();
 
