@@ -300,6 +300,195 @@ class SunatGreenterServiceTest extends TestCase
         Carbon::setTestNow();
     }
 
+    public function test_anular_comprobante_retries_on_transient_http_bad_request_and_succeeds(): void
+    {
+        Carbon::setTestNow(Carbon::parse('2026-12-03 10:00:00', 'America/Lima'));
+
+        $httpError = (new SummaryResult())
+            ->setSuccess(false)
+            ->setError(new SunatError('HTTP', 'Bad Request'));
+
+        $summaryOk = (new SummaryResult())
+            ->setSuccess(true)
+            ->setTicket('202622733999001');
+
+        $cdrOk = (new CdrResponse())
+            ->setCode('0')
+            ->setDescription('El Resumen diario RC-20261203-1 ha sido aceptado')
+            ->setNotes([]);
+
+        $statusOk = (new StatusResult())
+            ->setSuccess(true)
+            ->setCode('0')
+            ->setCdrResponse($cdrOk)
+            ->setCdrZip('');
+
+        $factoryMock = $this->createMock(\Greenter\Factory\FeFactory::class);
+        $factoryMock->method('getLastXml')->willReturn('');
+
+        $seeMock = $this->createMock(See::class);
+        $seeMock->expects($this->exactly(2))
+            ->method('send')
+            ->willReturnOnConsecutiveCalls($httpError, $summaryOk);
+        $seeMock->expects($this->once())
+            ->method('getStatus')
+            ->with('202622733999001')
+            ->willReturn($statusOk);
+        $seeMock->method('getFactory')->willReturn($factoryMock);
+
+        $service = (new SunatGreenterService())->setSee($seeMock);
+        $ticket = new Ticket([
+            'tipo_documento'  => 'BOLETA',
+            'serie_cpe'       => 'B001',
+            'correlativo_cpe' => 10,
+            'precio'          => 15.00,
+            'emitido_en'      => Carbon::parse('2026-12-03 08:00:00', 'America/Lima'),
+        ]);
+
+        $res = $service->anularComprobante($ticket, 'Error datos');
+
+        $this->assertTrue($res['status']);
+        $this->assertSame('baja_aceptada', $res['estado_sunat']);
+        $this->assertSame('RC-20261203-1', $res['documento_baja']);
+        $this->assertSame('0', $res['cdr']);
+
+        Carbon::setTestNow();
+    }
+
+    public function test_anular_comprobante_bumps_correlativo_automatically_on_cdr_2223_duplicate_file(): void
+    {
+        Carbon::setTestNow(Carbon::parse('2026-12-03 11:00:00', 'America/Lima'));
+
+        $summary1 = (new SummaryResult())->setSuccess(true)->setTicket('TICKET-1');
+        $summary2 = (new SummaryResult())->setSuccess(true)->setTicket('TICKET-2');
+
+        $status2223 = (new StatusResult())
+            ->setSuccess(true)
+            ->setCode('99')
+            ->setCdrResponse((new CdrResponse())->setCode('2223')->setDescription('El archivo ya fue presentado anteriormente')->setNotes([]))
+            ->setCdrZip('');
+
+        $statusOk = (new StatusResult())
+            ->setSuccess(true)
+            ->setCode('0')
+            ->setCdrResponse((new CdrResponse())->setCode('0')->setDescription('El Resumen diario ha sido aceptado')->setNotes([]))
+            ->setCdrZip('');
+
+        $factoryMock = $this->createMock(\Greenter\Factory\FeFactory::class);
+        $factoryMock->method('getLastXml')->willReturn('');
+
+        $idsEnviados = [];
+        $seeMock = $this->createMock(See::class);
+        $seeMock->expects($this->exactly(2))
+            ->method('send')
+            ->willReturnCallback(function (\Greenter\Model\Summary\Summary $doc) use (&$idsEnviados, $summary1, $summary2) {
+                $idsEnviados[] = $doc->getXmlId();
+
+                return count($idsEnviados) === 1 ? $summary1 : $summary2;
+            });
+        $seeMock->expects($this->exactly(2))
+            ->method('getStatus')
+            ->willReturnOnConsecutiveCalls($status2223, $statusOk);
+        $seeMock->method('getFactory')->willReturn($factoryMock);
+
+        $service = (new SunatGreenterService())->setSee($seeMock);
+        $ticket = new Ticket([
+            'tipo_documento'  => 'BOLETA',
+            'serie_cpe'       => 'B001',
+            'correlativo_cpe' => 11,
+            'precio'          => 20.00,
+            'emitido_en'      => Carbon::parse('2026-12-03 09:00:00', 'America/Lima'),
+        ]);
+
+        $res = $service->anularComprobante($ticket, 'Error datos');
+
+        $this->assertSame(['RC-20261203-1', 'RC-20261203-2'], $idsEnviados);
+        $this->assertTrue($res['status']);
+        $this->assertSame('baja_aceptada', $res['estado_sunat']);
+        $this->assertSame('RC-20261203-2', $res['documento_baja']);
+
+        Carbon::setTestNow();
+    }
+
+    public function test_anular_comprobante_reconciles_cdr_2987_when_already_annulled_in_sunat(): void
+    {
+        Carbon::setTestNow(Carbon::parse('2026-12-03 12:00:00', 'America/Lima'));
+
+        $summaryOk = (new SummaryResult())->setSuccess(true)->setTicket('202622733667944');
+        $status2987 = (new StatusResult())
+            ->setSuccess(true)
+            ->setCode('99')
+            ->setCdrResponse(
+                (new CdrResponse())
+                    ->setCode('2987')
+                    ->setDescription('El comprobante ya fue informado y se encuentra anulado o rechazado.')
+                    ->setNotes([])
+            )
+            ->setCdrZip('');
+
+        $factoryMock = $this->createMock(\Greenter\Factory\FeFactory::class);
+        $factoryMock->method('getLastXml')->willReturn('');
+
+        $seeMock = $this->createMock(See::class);
+        $seeMock->expects($this->once())->method('send')->willReturn($summaryOk);
+        $seeMock->expects($this->once())->method('getStatus')->willReturn($status2987);
+        $seeMock->method('getFactory')->willReturn($factoryMock);
+
+        $service = (new SunatGreenterService())->setSee($seeMock);
+        $ticket = new Ticket([
+            'tipo_documento'  => 'BOLETA',
+            'serie_cpe'       => 'B001',
+            'correlativo_cpe' => 1,
+            'precio'          => 8.00,
+            'emitido_en'      => Carbon::parse('2026-12-02 15:00:00', 'America/Lima'),
+        ]);
+
+        $res = $service->anularComprobante($ticket, 'Error datos');
+
+        $this->assertTrue($res['status']);
+        $this->assertSame('baja_aceptada', $res['estado_sunat']);
+        $this->assertSame('2987', $res['cdr']);
+        $this->assertSame('RC-20261203-1', $res['documento_baja']);
+
+        Carbon::setTestNow();
+    }
+
+    public function test_anular_comprobante_preserves_baja_enviada_when_get_status_fails_with_http_error(): void
+    {
+        Carbon::setTestNow(Carbon::parse('2026-12-03 13:00:00', 'America/Lima'));
+
+        $summaryOk = (new SummaryResult())->setSuccess(true)->setTicket('202622733777111');
+        $statusHttpError = (new StatusResult())
+            ->setSuccess(false)
+            ->setError(new SunatError('HTTP', 'Bad Request'));
+
+        $factoryMock = $this->createMock(\Greenter\Factory\FeFactory::class);
+        $factoryMock->method('getLastXml')->willReturn('');
+
+        $seeMock = $this->createMock(See::class);
+        $seeMock->expects($this->once())->method('send')->willReturn($summaryOk);
+        $seeMock->expects($this->exactly(3))->method('getStatus')->willReturn($statusHttpError);
+        $seeMock->method('getFactory')->willReturn($factoryMock);
+
+        $service = (new SunatGreenterService())->setSee($seeMock);
+        $ticket = new Ticket([
+            'tipo_documento'  => 'BOLETA',
+            'serie_cpe'       => 'B001',
+            'correlativo_cpe' => 12,
+            'precio'          => 18.00,
+            'emitido_en'      => Carbon::parse('2026-12-03 10:00:00', 'America/Lima'),
+        ]);
+
+        $res = $service->anularComprobante($ticket, 'Error datos');
+
+        $this->assertTrue($res['status']);
+        $this->assertSame('baja_enviada', $res['estado_sunat']);
+        $this->assertSame('RC-20261203-1', $res['documento_baja']);
+        $this->assertSame('202622733777111', $res['ticket_sunat']);
+
+        Carbon::setTestNow();
+    }
+
     public function test_emitir_factura_uses_cpe_series_and_env_floor_when_tickets_table_is_empty(): void
     {
         config([

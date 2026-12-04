@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Models\CpeError;
 use App\Models\CpeSerie;
 use App\Models\Package;
 use App\Models\Ticket;
@@ -23,6 +24,7 @@ use Greenter\Model\Voided\VoidedDetail;
 use Greenter\Report\XmlUtils;
 use Greenter\See;
 use Greenter\Ws\Services\SunatEndpoints;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
@@ -30,7 +32,19 @@ class SunatGreenterService
 {
     public const TZ_PERU = 'America/Lima';
 
+    /** Códigos CDR/SOAP SUNAT que indican que el nombre de archivo RA/RC ya fue presentado antes. */
+    private const CODIGOS_ARCHIVO_BAJA_DUPLICADO = [135, 1033, 2223, 2324];
+
+    /** Códigos CDR SUNAT que confirman que el comprobante ya figuraba anulado o rechazado en SUNAT. */
+    private const CODIGOS_COMPROBANTE_YA_ANULADO = [2323, 2987];
+
+    private const MAX_REINTENTOS_HTTP = 3;
+
+    private const MAX_REINTENTOS_CORRELATIVO_BAJA = 5;
+
     private ?See $see = null;
+
+    private bool $customSee = false;
 
     public function __construct()
     {
@@ -42,8 +56,29 @@ class SunatGreenterService
     public function setSee(See $see): self
     {
         $this->see = $see;
+        $this->customSee = true;
 
         return $this;
+    }
+
+    /**
+     * Indica si el servicio corre en modo prueba (unit test o instancia See mockeada),
+     * para evitar esperas sleep() y lecturas del directorio storage/app/cpe/ de producción.
+     */
+    private function enModoPrueba(): bool
+    {
+        return $this->customSee || app()->runningUnitTests();
+    }
+
+    /**
+     * Reinicia la instancia See (si no fue inyectada) para abrir una conexión SOAP/TLS
+     * nueva y evitar fallos HTTP transitorios por sockets Keep-Alive cerrados por SUNAT.
+     */
+    private function resetSee(): void
+    {
+        if (!$this->customSee) {
+            $this->see = null;
+        }
     }
 
     /**
@@ -426,8 +461,8 @@ class SunatGreenterService
             ->setMtoPrecioUnitario($precio);
 
         $fechaEmision = $ticket->emitido_en
-            ? $ticket->emitido_en->toDateTime()
-            : new \DateTime();
+            ? $ticket->emitido_en->copy()->setTimezone(self::TZ_PERU)->toDateTime()
+            : Carbon::now(self::TZ_PERU)->toDateTime();
 
         $invoice = (new Invoice())
             ->setUblVersion('2.1')
@@ -900,15 +935,72 @@ class SunatGreenterService
     }
 
     /**
-     * Calcula el siguiente correlativo diario para RA (Comunicación de Baja) o RC (Resumen Diario).
+     * Indica si un error de Greenter/SOAP corresponde a un fallo HTTP/transporte transitorio
+     * (ej. [HTTP] Bad Request, Bad Gateway, socket cerrado o caída momentánea de SUNAT).
      */
-    private function getSiguienteCorrelativoBaja(string $prefijo, string $fechaYmd): string
+    private function esErrorHttpTransitorio(?string $errorCode, string $errorMsg): bool
+    {
+        if ($errorCode !== null && strtoupper(trim($errorCode)) === 'HTTP') {
+            return true;
+        }
+
+        $msg = strtolower($errorMsg);
+
+        foreach ([
+            'bad request',
+            'bad gateway',
+            'service unavailable',
+            'gateway time-out',
+            'gateway timeout',
+            'could not connect',
+            'error fetching http headers',
+            'connection reset',
+            'timed out',
+        ] as $patron) {
+            if (str_contains($msg, $patron)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Extrae el código numérico SUNAT de un código CDR o SoapFault
+     * (ej. '2987' -> 2987, '0135' -> 135, 'soap-env:Client.2223' -> 2223).
+     */
+    private function extraerCodigoNumericoSunat(?string $codigo): ?int
+    {
+        if ($codigo === null || trim($codigo) === '') {
+            return null;
+        }
+
+        $limpio = trim($codigo);
+        if (ctype_digit($limpio)) {
+            return (int) $limpio;
+        }
+
+        if (preg_match('/(\d{3,5})$/', $limpio, $matches)) {
+            return (int) $matches[1];
+        }
+
+        return null;
+    }
+
+    /**
+     * Calcula y reserva el siguiente correlativo diario para RA (Comunicación de Baja)
+     * o RC (Resumen Diario), evitando reutilizar correlativos tras intentos fallidos
+     * o colisiones con archivos ya presentados a SUNAT en el mismo día.
+     */
+    private function getSiguienteCorrelativoBaja(string $prefijo, string $fechaYmd, int $minimoPrevio = 0): string
     {
         $patron = "{$prefijo}-{$fechaYmd}-";
+        $max = $minimoPrevio;
+
+        // 1) Bajas registradas en tickets
         $existentes = Ticket::where('documento_baja', 'like', $patron . '%')
             ->pluck('documento_baja');
 
-        $max = 0;
         foreach ($existentes as $doc) {
             $sufijo = substr((string) $doc, strlen($patron));
             if (ctype_digit($sufijo)) {
@@ -916,7 +1008,52 @@ class SunatGreenterService
             }
         }
 
-        return (string) ($max + 1);
+        // 2) Intentos fallidos o rechazados registrados en cpe_errors
+        $erroresRecientes = CpeError::where('documento_type', Ticket::class)
+            ->where('ultimo_intento', '>=', Carbon::now()->subDays(3))
+            ->pluck('payload_enviado');
+
+        foreach ($erroresRecientes as $payload) {
+            if (!is_array($payload)) {
+                continue;
+            }
+            $docIntentado = (string) ($payload['documento_baja'] ?? '');
+            if (str_starts_with($docIntentado, $patron)) {
+                $sufijo = substr($docIntentado, strlen($patron));
+                if (ctype_digit($sufijo)) {
+                    $max = max($max, (int) $sufijo);
+                }
+            }
+        }
+
+        // 3) Último correlativo reservado en caché para este prefijo y fecha
+        $cacheKey = "sunat:baja_correlativo:{$prefijo}:{$fechaYmd}";
+        $enCache = (int) Cache::get($cacheKey, 0);
+        $max = max($max, $enCache);
+
+        // 4) Archivos XML existentes en storage/app/cpe/ (evita colisiones con envíos previos)
+        if (!$this->enModoPrueba()) {
+            $ruc = (string) config('greenter.ruc');
+            $dir = storage_path('app/cpe');
+            if ($ruc !== '' && is_dir($dir)) {
+                $archivos = glob("{$dir}/{$ruc}-{$patron}*.xml") ?: [];
+                $prefijoArchivo = "{$ruc}-{$patron}";
+                foreach ($archivos as $ruta) {
+                    $base = pathinfo($ruta, PATHINFO_FILENAME);
+                    if (str_starts_with($base, $prefijoArchivo)) {
+                        $sufijo = substr($base, strlen($prefijoArchivo));
+                        if (ctype_digit($sufijo)) {
+                            $max = max($max, (int) $sufijo);
+                        }
+                    }
+                }
+            }
+        }
+
+        $siguiente = $max + 1;
+        Cache::put($cacheKey, $siguiente, now()->addDays(3));
+
+        return (string) $siguiente;
     }
 
     /**
@@ -952,8 +1089,35 @@ class SunatGreenterService
             $note = $this->buildNotaCredito($ticket, $motivo, $serieNc, $correlativoNc);
             $numeroNc = $serieNc . '-' . str_pad((string) $correlativoNc, 8, '0', STR_PAD_LEFT);
 
-            $result = $see->send($note);
-            $lastXml = $see->getFactory()->getLastXml();
+            $result = null;
+            $lastXml = null;
+
+            for ($intentoHttp = 0; $intentoHttp < self::MAX_REINTENTOS_HTTP; $intentoHttp++) {
+                $see = $this->getSee();
+                $result = $see->send($note);
+                $lastXml = $see->getFactory()->getLastXml();
+
+                if ($result && $result->isSuccess()) {
+                    break;
+                }
+
+                $errorMsg = $result?->getError()?->getMessage() ?? 'Error desconocido al emitir Nota de Crédito en SUNAT';
+                $errorCode = $result?->getError()?->getCode();
+
+                if (
+                    $intentoHttp < self::MAX_REINTENTOS_HTTP - 1
+                    && $this->esErrorHttpTransitorio($errorCode, $errorMsg)
+                ) {
+                    Log::warning("Greenter HTTP transitorio en NC {$note->getName()} (intento " . ($intentoHttp + 1) . "): [{$errorCode}] {$errorMsg}");
+                    $this->resetSee();
+                    if (!$this->enModoPrueba()) {
+                        sleep(1);
+                    }
+                    continue;
+                }
+
+                break;
+            }
 
             if (!$result || !$result->isSuccess()) {
                 $this->persistirArchivosCpe($note->getName(), $lastXml);
@@ -1027,6 +1191,11 @@ class SunatGreenterService
      *   - Factura (01): Comunicación de Baja (RA)
      *   - Boleta  (03): Resumen Diario (RC) con estado '3' (Anulado)
      *
+     * Incluye manejo resiliente ante:
+     * - Errores HTTP/SOAP transitorios de SUNAT (reintento con conexión SOAP nueva)
+     * - Colisiones de correlativo diario RA/RC (CDR 2223 / 2324 / 1033 / 0135 -> siguiente correlativo)
+     * - Comprobantes que SUNAT confirma ya anulados o rechazados previamente (CDR 2323 / 2987)
+     *
      * @return array<string, mixed>
      */
     public function anularComprobante(Ticket $ticket, string $motivo): array
@@ -1038,123 +1207,258 @@ class SunatGreenterService
         try {
             $esFactura = $ticket->tipo_documento === 'FACTURA';
             $ahoraLima = Carbon::now(self::TZ_PERU);
+            $fechaYmd = $ahoraLima->format('Ymd');
             $prefijo = $esFactura ? 'RA' : 'RC';
-            $correlativoDiario = $this->getSiguienteCorrelativoBaja($prefijo, $ahoraLima->format('Ymd'));
+            $correlativoPrevio = 0;
 
-            $documento = $esFactura
-                ? $this->buildVoided($ticket, $motivo, $correlativoDiario, $ahoraLima->toDateTime())
-                : $this->buildSummaryBaja($ticket, $correlativoDiario, $ahoraLima->toDateTime());
+            for ($intentoCorrelativo = 0; $intentoCorrelativo < self::MAX_REINTENTOS_CORRELATIVO_BAJA; $intentoCorrelativo++) {
+                $correlativoDiario = $this->getSiguienteCorrelativoBaja($prefijo, $fechaYmd, $correlativoPrevio);
 
-            $documentoBaja = $documento->getXmlId();
+                $documento = $esFactura
+                    ? $this->buildVoided($ticket, $motivo, $correlativoDiario, $ahoraLima->toDateTime())
+                    : $this->buildSummaryBaja($ticket, $correlativoDiario, $ahoraLima->toDateTime());
 
-            $see = $this->getSee();
-            $result = $see->send($documento);
-            $lastXml = $see->getFactory()->getLastXml();
+                $documentoBaja = $documento->getXmlId();
 
-            if (!$result || !$result->isSuccess()) {
-                $this->persistirArchivosCpe($documento->getName(), $lastXml);
-                $errorMsg = $result?->getError()?->getMessage() ?? 'Error al enviar baja/resumen a SUNAT';
-                $errorCode = $result?->getError()?->getCode();
-                $detalleError = $errorCode ? "[{$errorCode}] {$errorMsg}" : $errorMsg;
-                Log::error("Greenter error baja {$documento->getName()}: {$detalleError}");
+                // 1) Enviar RA/RC a SUNAT con reintento ante errores HTTP transitorios
+                $result = null;
+                $lastXml = null;
 
-                return [
-                    'status'              => false,
-                    'estado_sunat'        => 'baja_rechazada',
-                    'documento_baja'      => null,
-                    'nota_credito_numero' => null,
-                    'cdr'                 => $errorCode ? (string) $errorCode : null,
-                    'descripcion'         => null,
-                    'error'               => $detalleError,
-                ];
-            }
+                for ($intentoHttp = 0; $intentoHttp < self::MAX_REINTENTOS_HTTP; $intentoHttp++) {
+                    $see = $this->getSee();
+                    $result = $see->send($documento);
+                    $lastXml = $see->getFactory()->getLastXml();
 
-            /** @var SummaryResult $result */
-            $ticketSunat = $result->getTicket();
-            $statusResult = null;
+                    if ($result && $result->isSuccess()) {
+                        break;
+                    }
 
-            // Consultar el estado del ticket asíncrono (hasta 3 intentos si SUNAT responde 98 = En proceso)
-            for ($intento = 0; $intento < 3; $intento++) {
-                $statusResult = $see->getStatus($ticketSunat);
-                if ((int) $statusResult->getCode() !== 98) {
+                    $errorMsg = $result?->getError()?->getMessage() ?? 'Error al enviar baja/resumen a SUNAT';
+                    $errorCode = $result?->getError()?->getCode();
+
+                    if (
+                        $intentoHttp < self::MAX_REINTENTOS_HTTP - 1
+                        && $this->esErrorHttpTransitorio($errorCode, $errorMsg)
+                    ) {
+                        Log::warning("Greenter HTTP transitorio al enviar baja {$documento->getName()} (intento " . ($intentoHttp + 1) . "): [{$errorCode}] {$errorMsg}");
+                        $this->resetSee();
+                        if (!$this->enModoPrueba()) {
+                            sleep(1);
+                        }
+                        continue;
+                    }
+
                     break;
                 }
-                if ($intento < 2 && !app()->runningUnitTests()) {
-                    sleep(2);
+
+                if (!$result || !$result->isSuccess()) {
+                    $this->persistirArchivosCpe($documento->getName(), $lastXml);
+                    $errorMsg = $result?->getError()?->getMessage() ?? 'Error al enviar baja/resumen a SUNAT';
+                    $errorCode = $result?->getError()?->getCode();
+                    $codigoNum = $this->extraerCodigoNumericoSunat($errorCode);
+
+                    if (
+                        $codigoNum !== null
+                        && in_array($codigoNum, self::CODIGOS_ARCHIVO_BAJA_DUPLICADO, true)
+                        && $intentoCorrelativo < self::MAX_REINTENTOS_CORRELATIVO_BAJA - 1
+                    ) {
+                        Log::warning("BAJA/RC {$documento->getName()} colisión de correlativo en envío (código {$codigoNum}), reintentando con siguiente correlativo.");
+                        $correlativoPrevio = (int) $correlativoDiario;
+                        $this->resetSee();
+                        continue;
+                    }
+
+                    $detalleError = $errorCode ? "[{$errorCode}] {$errorMsg}" : $errorMsg;
+                    Log::error("Greenter error baja {$documento->getName()}: {$detalleError}");
+
+                    return [
+                        'status'                   => false,
+                        'estado_sunat'             => 'baja_rechazada',
+                        'documento_baja'           => null,
+                        'documento_baja_intentado' => $documentoBaja,
+                        'nota_credito_numero'      => null,
+                        'cdr'                      => $errorCode ? (string) $errorCode : null,
+                        'descripcion'              => null,
+                        'error'                    => $detalleError,
+                    ];
                 }
-            }
 
-            // Código 98 = En proceso en SUNAT (enviada correctamente, pendiente de confirmación)
-            if ($statusResult && (int) $statusResult->getCode() === 98) {
-                $this->persistirArchivosCpe($documento->getName(), $lastXml);
-                $descProceso = "Comunicación {$documentoBaja} enviada a SUNAT, en proceso (ticket {$ticketSunat}).";
-                Log::info("BAJA/RC {$documento->getName()} (ticket {$ticketSunat}): en proceso (código 98)");
+                /** @var SummaryResult $result */
+                $ticketSunat = $result->getTicket();
+                $statusResult = null;
+                $ultimoErrorHttpEnStatus = false;
 
-                return [
-                    'status'              => true,
-                    'estado_sunat'        => 'baja_enviada',
-                    'documento_baja'      => $documentoBaja,
-                    'nota_credito_numero' => null,
-                    'cdr'                 => '98',
-                    'descripcion'         => $descProceso,
-                    'ticket_sunat'        => $ticketSunat,
-                    'error'               => null,
-                ];
-            }
+                // 2) Consultar estado del ticket asíncrono (reintentando ante 98 = En proceso o error HTTP transitorio)
+                for ($intento = 0; $intento < self::MAX_REINTENTOS_HTTP; $intento++) {
+                    $statusResult = $this->getSee()->getStatus($ticketSunat);
+                    $ultimoErrorHttpEnStatus = false;
 
-            if (!$statusResult || !$statusResult->isSuccess()) {
-                $this->persistirArchivosCpe($documento->getName(), $lastXml);
-                $cdr = $statusResult?->getCdrResponse();
-                $errorCode = $statusResult?->getError()?->getCode() ?? $cdr?->getCode() ?? $statusResult?->getCode();
-                $errorMsg = $statusResult?->getError()?->getMessage()
-                    ?? $cdr?->getDescription()
-                    ?? "SUNAT rechazó el ticket {$ticketSunat}";
-                $detalleError = $errorCode ? "[{$errorCode}] {$errorMsg}" : $errorMsg;
-                Log::error("Greenter error getStatus({$ticketSunat}): {$detalleError}");
+                    if ($statusResult && (int) $statusResult->getCode() === 98) {
+                        if ($intento < self::MAX_REINTENTOS_HTTP - 1 && !$this->enModoPrueba()) {
+                            sleep(2);
+                        }
+                        continue;
+                    }
 
-                return [
-                    'status'              => false,
-                    'estado_sunat'        => 'baja_rechazada',
-                    'documento_baja'      => null,
-                    'nota_credito_numero' => null,
-                    'cdr'                 => $errorCode ? (string) $errorCode : null,
-                    'descripcion'         => $cdr?->getDescription(),
-                    'ticket_sunat'        => $ticketSunat,
-                    'error'               => $detalleError,
-                ];
-            }
+                    $statusErrorCode = $statusResult?->getError()?->getCode();
+                    $statusErrorMsg = (string) ($statusResult?->getError()?->getMessage() ?? '');
 
-            $this->persistirArchivosCpe($documento->getName(), $lastXml, $statusResult->getCdrZip());
-            $cdr = $statusResult->getCdrResponse();
-            $code = (int) $cdr->getCode();
+                    if (
+                        !$statusResult
+                        || (!$statusResult->isSuccess() && $this->esErrorHttpTransitorio($statusErrorCode, $statusErrorMsg))
+                    ) {
+                        $ultimoErrorHttpEnStatus = true;
+                        Log::warning("Greenter HTTP transitorio en getStatus({$ticketSunat}) (intento " . ($intento + 1) . "): [{$statusErrorCode}] {$statusErrorMsg}");
+                        $this->resetSee();
+                        if ($intento < self::MAX_REINTENTOS_HTTP - 1 && !$this->enModoPrueba()) {
+                            sleep(1);
+                        }
+                        continue;
+                    }
 
-            Log::info("BAJA/RC {$documento->getName()} (ticket {$ticketSunat}): CDR code={$code} — {$cdr->getDescription()}");
+                    break;
+                }
 
-            if ($code !== 0) {
+                // Código 98 = En proceso en SUNAT, o falla HTTP al consultar ticket que SUNAT ya recibió
+                if (($statusResult && (int) $statusResult->getCode() === 98) || $ultimoErrorHttpEnStatus) {
+                    $this->persistirArchivosCpe($documento->getName(), $lastXml);
+                    $descProceso = "Comunicación {$documentoBaja} enviada a SUNAT, en proceso (ticket {$ticketSunat}).";
+                    Log::info("BAJA/RC {$documento->getName()} (ticket {$ticketSunat}): en proceso (código 98 / verificación pendiente)");
+
+                    return [
+                        'status'              => true,
+                        'estado_sunat'        => 'baja_enviada',
+                        'documento_baja'      => $documentoBaja,
+                        'nota_credito_numero' => null,
+                        'cdr'                 => '98',
+                        'descripcion'         => $descProceso,
+                        'ticket_sunat'        => $ticketSunat,
+                        'error'               => null,
+                    ];
+                }
+
+                if (!$statusResult || !$statusResult->isSuccess()) {
+                    $this->persistirArchivosCpe($documento->getName(), $lastXml);
+                    $cdr = $statusResult?->getCdrResponse();
+                    $errorCode = $statusResult?->getError()?->getCode() ?? $cdr?->getCode() ?? $statusResult?->getCode();
+                    $errorMsg = $statusResult?->getError()?->getMessage()
+                        ?? $cdr?->getDescription()
+                        ?? "SUNAT rechazó el ticket {$ticketSunat}";
+                    $codigoNum = $this->extraerCodigoNumericoSunat($errorCode ? (string) $errorCode : null);
+
+                    if (
+                        $codigoNum !== null
+                        && in_array($codigoNum, self::CODIGOS_ARCHIVO_BAJA_DUPLICADO, true)
+                        && $intentoCorrelativo < self::MAX_REINTENTOS_CORRELATIVO_BAJA - 1
+                    ) {
+                        Log::warning("BAJA/RC {$documento->getName()} (ticket {$ticketSunat}) colisión de correlativo ({$codigoNum}), reintentando con siguiente correlativo.");
+                        $correlativoPrevio = (int) $correlativoDiario;
+                        $this->resetSee();
+                        continue;
+                    }
+
+                    if ($codigoNum !== null && in_array($codigoNum, self::CODIGOS_COMPROBANTE_YA_ANULADO, true)) {
+                        Log::info("BAJA/RC {$documento->getName()} (ticket {$ticketSunat}): SUNAT confirma comprobante ya anulado/rechazado (código {$codigoNum}).");
+
+                        return [
+                            'status'              => true,
+                            'estado_sunat'        => 'baja_aceptada',
+                            'documento_baja'      => $documentoBaja,
+                            'nota_credito_numero' => null,
+                            'cdr'                 => (string) $codigoNum,
+                            'descripcion'         => "Confirmado por SUNAT (código {$codigoNum}): {$errorMsg}",
+                            'ticket_sunat'        => $ticketSunat,
+                            'error'               => null,
+                        ];
+                    }
+
+                    $detalleError = $errorCode ? "[{$errorCode}] {$errorMsg}" : $errorMsg;
+                    Log::error("Greenter error getStatus({$ticketSunat}): {$detalleError}");
+
+                    return [
+                        'status'                   => false,
+                        'estado_sunat'             => 'baja_rechazada',
+                        'documento_baja'           => null,
+                        'documento_baja_intentado' => $documentoBaja,
+                        'nota_credito_numero'      => null,
+                        'cdr'                      => $errorCode ? (string) $errorCode : null,
+                        'descripcion'              => $cdr?->getDescription(),
+                        'ticket_sunat'             => $ticketSunat,
+                        'error'                    => $detalleError,
+                    ];
+                }
+
+                $this->persistirArchivosCpe($documento->getName(), $lastXml, $statusResult->getCdrZip());
+                $cdr = $statusResult->getCdrResponse();
+                $code = (int) $cdr->getCode();
+
+                Log::info("BAJA/RC {$documento->getName()} (ticket {$ticketSunat}): CDR code={$code} — {$cdr->getDescription()}");
+
+                if ($code === 0) {
+                    return [
+                        'status'              => true,
+                        'estado_sunat'        => 'baja_aceptada',
+                        'documento_baja'      => $documentoBaja,
+                        'nota_credito_numero' => null,
+                        'cdr'                 => '0',
+                        'descripcion'         => $cdr->getDescription(),
+                        'notas'               => $cdr->getNotes(),
+                        'ticket_sunat'        => $ticketSunat,
+                        'error'               => null,
+                    ];
+                }
+
+                // Archivo RA/RC duplicado (2223 / 2324 / 1033 / 0135): incrementar correlativo y reintentar
+                if (
+                    in_array($code, self::CODIGOS_ARCHIVO_BAJA_DUPLICADO, true)
+                    && $intentoCorrelativo < self::MAX_REINTENTOS_CORRELATIVO_BAJA - 1
+                ) {
+                    Log::warning("BAJA/RC {$documento->getName()} (ticket {$ticketSunat}) devolvió CDR {$code} (correlativo ya usado en SUNAT), reintentando con siguiente correlativo.");
+                    $correlativoPrevio = (int) $correlativoDiario;
+                    $this->resetSee();
+                    continue;
+                }
+
+                // Comprobante ya anulado o rechazado previamente en SUNAT (2323 / 2987): conciliar estado local
+                if (in_array($code, self::CODIGOS_COMPROBANTE_YA_ANULADO, true)) {
+                    Log::info("BAJA/RC {$documento->getName()} (ticket {$ticketSunat}): SUNAT confirma que el comprobante ya figuraba anulado/rechazado (CDR {$code}).");
+
+                    return [
+                        'status'              => true,
+                        'estado_sunat'        => 'baja_aceptada',
+                        'documento_baja'      => $documentoBaja,
+                        'nota_credito_numero' => null,
+                        'cdr'                 => (string) $code,
+                        'descripcion'         => "Confirmado por SUNAT (código {$code}): {$cdr->getDescription()}",
+                        'notas'               => $cdr->getNotes(),
+                        'ticket_sunat'        => $ticketSunat,
+                        'error'               => null,
+                    ];
+                }
+
                 $detalleError = "[{$code}] {$cdr->getDescription()}";
 
                 return [
-                    'status'              => false,
-                    'estado_sunat'        => 'baja_rechazada',
-                    'documento_baja'      => null,
-                    'nota_credito_numero' => null,
-                    'cdr'                 => (string) $code,
-                    'descripcion'         => $cdr->getDescription(),
-                    'ticket_sunat'        => $ticketSunat,
-                    'error'               => $detalleError,
+                    'status'                   => false,
+                    'estado_sunat'             => 'baja_rechazada',
+                    'documento_baja'           => null,
+                    'documento_baja_intentado' => $documentoBaja,
+                    'nota_credito_numero'      => null,
+                    'cdr'                      => (string) $code,
+                    'descripcion'              => $cdr->getDescription(),
+                    'ticket_sunat'             => $ticketSunat,
+                    'error'                    => $detalleError,
                 ];
             }
 
             return [
-                'status'              => true,
-                'estado_sunat'        => 'baja_aceptada',
-                'documento_baja'      => $documentoBaja,
+                'status'              => false,
+                'estado_sunat'        => 'baja_rechazada',
+                'documento_baja'      => null,
                 'nota_credito_numero' => null,
-                'cdr'                 => '0',
-                'descripcion'         => $cdr->getDescription(),
-                'notas'               => $cdr->getNotes(),
-                'ticket_sunat'        => $ticketSunat,
-                'error'               => null,
+                'cdr'                 => null,
+                'descripcion'         => null,
+                'error'               => 'Se agotaron los reintentos de correlativo diario para la baja en SUNAT.',
             ];
         } catch (\Exception $e) {
             Log::error("SunatGreenterService::anularComprobante — " . $e->getMessage());
