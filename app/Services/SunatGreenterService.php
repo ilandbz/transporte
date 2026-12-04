@@ -27,6 +27,7 @@ use Greenter\Ws\Services\SunatEndpoints;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schema;
 
 class SunatGreenterService
 {
@@ -298,7 +299,9 @@ class SunatGreenterService
         return match ($tipo) {
             'FACTURA', 'BOLETA' => (int) (Ticket::where('serie_cpe', $serie)->max('correlativo_cpe') ?? 0),
             'NC_FACTURA', 'NC_BOLETA' => $this->obtenerMaxNotaCreditoEnBd($serie),
-            'GRE' => (int) (Package::where('serie_cpe', $serie)->max('correlativo_cpe') ?? 0),
+            'GRE' => (Schema::hasColumn('packages', 'serie_cpe') && Schema::hasColumn('packages', 'correlativo_cpe'))
+                ? (int) (Package::where('serie_cpe', $serie)->max('correlativo_cpe') ?? 0)
+                : 0,
             default => 0,
         };
     }
