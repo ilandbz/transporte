@@ -165,6 +165,14 @@ class TicketService
         $trip = !empty($data['trip_id']) ? Trip::find($data['trip_id']) : null;
 
         return DB::transaction(function () use ($data, $cliente, $origenLugar, $destinoLugar, $trip, $user) {
+            $esFacturaORuc = $data['tipo_documento'] === 'FACTURA' || $cliente?->tipo_documento === 'RUC';
+            $docFacturacion = $esFacturaORuc
+                ? ($data['documento_facturacion'] ?? $cliente?->documento ?? $data['dni_pasajero'] ?? null)
+                : null;
+            $nombreFacturacion = $esFacturaORuc
+                ? ($data['nombre_facturacion'] ?? $cliente?->nombre ?? $data['nombre_pasajero'] ?? null)
+                : null;
+
             $ticket = Ticket::create([
                 'uuid_local'              => $data['uuid_local'],
                 'trip_id'                 => $trip?->id,
@@ -186,8 +194,8 @@ class TicketService
                 'estado'                  => 'confirmado',
                 'metodo_pago'             => $data['metodo_pago'],
                 'tipo_documento'          => $data['tipo_documento'],
-                'documento_facturacion'   => $cliente?->tipo_documento === 'RUC' ? $cliente->documento : null,
-                'nombre_facturacion'      => $cliente?->tipo_documento === 'RUC' ? $cliente->nombre : null,
+                'documento_facturacion'   => $docFacturacion,
+                'nombre_facturacion'      => $nombreFacturacion,
                 'sincronizado'            => false,
                 'emitido_en_contingencia' => $data['emitido_en_contingencia'] ?? false,
                 'emitido_en'              => $data['emitido_en'],
@@ -208,9 +216,36 @@ class TicketService
                             'sincronizado'    => true,
                             'sincronizado_en' => now(),
                         ]);
+                    } else {
+                        // Si SUNAT devolvió CDR de rechazo (código != 0), conservar serie/correlativo/CDR
+                        if (!empty($res['serie']) && $res['correlativo'] !== null && $res['cdr'] !== null) {
+                            $ticket->update([
+                                'serie_cpe'       => $res['serie'],
+                                'correlativo_cpe' => $res['correlativo'],
+                                'hash_cpe'        => $res['hash'] ?? null,
+                                'cdr_status'      => $res['cdr'],
+                                'cdr_descripcion' => $res['descripcion'] ?? $res['error'] ?? null,
+                            ]);
+                        }
+
+                        CpeError::create([
+                            'documento_type'  => Ticket::class,
+                            'documento_id'    => $ticket->id,
+                            'error_mensaje'   => (string) ($res['error'] ?? 'SUNAT retornó status false'),
+                            'payload_enviado' => $res,
+                            'intentos'        => 1,
+                            'ultimo_intento'  => now(),
+                        ]);
                     }
                 } catch (\Exception $e) {
-                    $ticket->update(['tipo_documento' => 'TICKET_INTERNO']);
+                    CpeError::create([
+                        'documento_type'  => Ticket::class,
+                        'documento_id'    => $ticket->id,
+                        'error_mensaje'   => $e->getMessage(),
+                        'payload_enviado' => [],
+                        'intentos'        => 1,
+                        'ultimo_intento'  => now(),
+                    ]);
                 }
             }
 

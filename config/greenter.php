@@ -15,6 +15,13 @@ return [
     'serie_nc_factura' => env('GREENTER_SERIE_NC_FACTURA', 'FC01'),
     'serie_gre'        => env('GREENTER_SERIE_GRE', 'T001'),
 
+    // Piso mínimo de correlativo ya emitido en SUNAT por serie (respaldo ante reinicios de BD)
+    'ultimo_correlativo_boleta'     => (int) env('GREENTER_ULTIMO_CORRELATIVO_BOLETA', 0),
+    'ultimo_correlativo_factura'    => (int) env('GREENTER_ULTIMO_CORRELATIVO_FACTURA', 0),
+    'ultimo_correlativo_nc_boleta'  => (int) env('GREENTER_ULTIMO_CORRELATIVO_NC_BOLETA', 0),
+    'ultimo_correlativo_nc_factura' => (int) env('GREENTER_ULTIMO_CORRELATIVO_NC_FACTURA', 0),
+    'ultimo_correlativo_gre'        => (int) env('GREENTER_ULTIMO_CORRELATIVO_GRE', 0),
+
     // Afectación IGV para pasajes (Catálogo N°07 SUNAT):
     // '20' = Exonerado - Operación Onerosa (transporte público terrestre de pasajeros, Apéndice II Ley del IGV)
     // '10' = Gravado - Operación Onerosa (18% IGV)

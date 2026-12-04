@@ -24,8 +24,12 @@ class SyncBatchJob implements ShouldQueue
     {
         $this->ticket->refresh();
 
-        // Evitar reenviar a SUNAT comprobantes que fueron anulados localmente o ya anulados
-        if ($this->ticket->estado === 'anulado' || $this->ticket->estado_sunat === 'anulado_local') {
+        // Evitar reenviar a SUNAT comprobantes ya aceptados o anulados
+        if (
+            $this->ticket->estado === 'anulado'
+            || $this->ticket->estado_sunat === 'anulado_local'
+            || ($this->ticket->cdr_status === '0' && !empty($this->ticket->serie_cpe) && $this->ticket->correlativo_cpe !== null)
+        ) {
             return;
         }
 
@@ -46,6 +50,11 @@ class SyncBatchJob implements ShouldQueue
                     'sincronizado'    => true,
                     'sincronizado_en' => now(),
                 ]);
+
+                CpeError::where('documento_type', Ticket::class)
+                    ->where('documento_id', $this->ticket->id)
+                    ->where('resuelto', false)
+                    ->update(['resuelto' => true]);
             } else {
                 $this->registrarError($resultado['error'] ?? 'SUNAT retornó status false', $resultado);
             }

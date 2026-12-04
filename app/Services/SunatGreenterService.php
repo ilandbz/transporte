@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Models\CpeSerie;
 use App\Models\Package;
 use App\Models\Ticket;
 use Carbon\Carbon;
@@ -86,10 +87,17 @@ class SunatGreenterService
                 : SunatEndpoints::FE_BETA
         );
 
-        // setClaveSOL concatena automáticamente RUC + usuario secundario
+        // setClaveSOL concatena automáticamente RUC + usuario secundario.
+        // Defensa: si sol_user trae el RUC antepuesto por error de configuración, se recorta.
+        $ruc = (string) config('greenter.ruc');
+        $solUser = (string) config('greenter.sol_user');
+        if ($ruc !== '' && str_starts_with($solUser, $ruc) && strlen($solUser) > strlen($ruc)) {
+            $solUser = substr($solUser, strlen($ruc));
+        }
+
         $see->setClaveSOL(
-            (string) config('greenter.ruc'),
-            (string) config('greenter.sol_user'),
+            $ruc,
+            $solUser,
             (string) config('greenter.sol_pass')
         );
 
@@ -97,22 +105,203 @@ class SunatGreenterService
     }
 
     /**
-     * Obtiene el siguiente correlativo para una serie.
-     * Usa bloqueo de BD para evitar duplicados en concurrencia.
+     * Reserva y retorna el siguiente correlativo secuencial para una serie usando la tabla
+     * persistente `cpe_series` con bloqueo de fila (`lockForUpdate`), tomando el máximo entre:
+     * - último correlativo persistido en `cpe_series`,
+     * - máximo correlativo existente en BD (`tickets`/`packages`),
+     * - piso mínimo configurado en `config/greenter.php` (`GREENTER_ULTIMO_CORRELATIVO_*`).
+     */
+    private function reservarSiguienteCorrelativo(string $tipoDocumento, string $serie, int $maxEnBd, int $pisoConfig): int
+    {
+        return DB::transaction(function () use ($tipoDocumento, $serie, $maxEnBd, $pisoConfig) {
+            $registro = CpeSerie::where('serie', $serie)->lockForUpdate()->first();
+
+            if (!$registro) {
+                $registro = CpeSerie::create([
+                    'tipo_documento'     => $tipoDocumento,
+                    'serie'              => $serie,
+                    'ultimo_correlativo' => 0,
+                ]);
+                $registro = CpeSerie::whereKey($registro->id)->lockForUpdate()->firstOrFail();
+            }
+
+            $base = max((int) $registro->ultimo_correlativo, $maxEnBd, $pisoConfig);
+            $siguiente = $base + 1;
+
+            $registro->update(['ultimo_correlativo' => $siguiente]);
+
+            return $siguiente;
+        });
+    }
+
+    /**
+     * Detecta el mayor correlativo con CDR aceptado/guardado en disco (`R-{ruc}-{tipoDoc}-{serie}-{n}.zip`).
+     */
+    public function detectarMaxCorrelativoEnStorage(string $tipoDocCodigo, string $serie, ?string $cpeDir = null): int
+    {
+        $dir = $cpeDir ?? storage_path('app/cpe');
+        if (!is_dir($dir)) {
+            return 0;
+        }
+
+        $ruc = (string) config('greenter.ruc');
+        $patron = sprintf(
+            '/^R-%s-%s-%s-(\d+)\.zip$/',
+            preg_quote($ruc, '/'),
+            preg_quote($tipoDocCodigo, '/'),
+            preg_quote($serie, '/')
+        );
+
+        $files = @scandir($dir);
+        if (!is_array($files)) {
+            return 0;
+        }
+
+        $max = 0;
+        foreach ($files as $file) {
+            if (preg_match($patron, $file, $m)) {
+                $max = max($max, (int) $m[1]);
+            }
+        }
+
+        return $max;
+    }
+
+    /**
+     * Sincroniza la tabla `cpe_series` con el máximo correlativo encontrado entre:
+     * `cpe_series`, registros en BD (`tickets`/`packages`), CDRs en `storage/app/cpe/`,
+     * pisos de `.env` y pisos manuales opcionales. Nunca retrocede salvo `$forzar = true`.
+     *
+     * @param  array<string, int>  $pisosManuales  Claves: FACTURA, BOLETA, NC_FACTURA, NC_BOLETA, GRE
+     * @return array<int, array<string, mixed>>
+     */
+    public function sincronizarSeries(array $pisosManuales = [], ?string $cpeDir = null, bool $forzar = false): array
+    {
+        $definiciones = [
+            [
+                'tipo'       => 'FACTURA',
+                'tipo_sunat' => '01',
+                'serie'      => (string) config('greenter.serie_factura', 'F001'),
+                'piso_env'   => (int) config('greenter.ultimo_correlativo_factura', 0),
+            ],
+            [
+                'tipo'       => 'BOLETA',
+                'tipo_sunat' => '03',
+                'serie'      => (string) config('greenter.serie_boleta', 'B001'),
+                'piso_env'   => (int) config('greenter.ultimo_correlativo_boleta', 0),
+            ],
+            [
+                'tipo'       => 'NC_FACTURA',
+                'tipo_sunat' => '07',
+                'serie'      => (string) config('greenter.serie_nc_factura', 'FC01'),
+                'piso_env'   => (int) config('greenter.ultimo_correlativo_nc_factura', 0),
+            ],
+            [
+                'tipo'       => 'NC_BOLETA',
+                'tipo_sunat' => '07',
+                'serie'      => (string) config('greenter.serie_nc_boleta', 'BC01'),
+                'piso_env'   => (int) config('greenter.ultimo_correlativo_nc_boleta', 0),
+            ],
+            [
+                'tipo'       => 'GRE',
+                'tipo_sunat' => '31',
+                'serie'      => (string) config('greenter.serie_gre', 'T001'),
+                'piso_env'   => (int) config('greenter.ultimo_correlativo_gre', 0),
+            ],
+        ];
+
+        $resumen = [];
+
+        foreach ($definiciones as $def) {
+            $tipo = $def['tipo'];
+            $serie = $def['serie'];
+            $maxBd = $this->obtenerMaxCorrelativoEnBd($tipo, $serie);
+            $maxCdr = $this->detectarMaxCorrelativoEnStorage($def['tipo_sunat'], $serie, $cpeDir);
+            $pisoEnv = max(0, $def['piso_env']);
+            $pisoManual = isset($pisosManuales[$tipo]) ? max(0, (int) $pisosManuales[$tipo]) : null;
+
+            $registro = DB::transaction(function () use ($tipo, $serie, $maxBd, $maxCdr, $pisoEnv, $pisoManual, $forzar) {
+                $row = CpeSerie::where('serie', $serie)->lockForUpdate()->first();
+                $actual = (int) ($row?->ultimo_correlativo ?? 0);
+
+                if ($forzar && $pisoManual !== null) {
+                    $nuevo = $pisoManual;
+                } else {
+                    $nuevo = max($actual, $maxBd, $maxCdr, $pisoEnv, $pisoManual ?? 0);
+                }
+
+                if ($row) {
+                    if ($row->ultimo_correlativo !== $nuevo) {
+                        $row->update(['ultimo_correlativo' => $nuevo]);
+                    }
+                    return $row->fresh();
+                }
+
+                return CpeSerie::create([
+                    'tipo_documento'     => $tipo,
+                    'serie'              => $serie,
+                    'ultimo_correlativo' => $nuevo,
+                ]);
+            });
+
+            $resumen[] = [
+                'tipo'               => $tipo,
+                'serie'              => $serie,
+                'max_bd'             => $maxBd,
+                'max_cdr'            => $maxCdr,
+                'piso_env'           => $pisoEnv,
+                'ultimo_correlativo' => (int) $registro->ultimo_correlativo,
+                'proximo'            => (int) $registro->ultimo_correlativo + 1,
+            ];
+        }
+
+        return $resumen;
+    }
+
+    private function obtenerMaxCorrelativoEnBd(string $tipo, string $serie): int
+    {
+        return match ($tipo) {
+            'FACTURA', 'BOLETA' => (int) (Ticket::where('serie_cpe', $serie)->max('correlativo_cpe') ?? 0),
+            'NC_FACTURA', 'NC_BOLETA' => $this->obtenerMaxNotaCreditoEnBd($serie),
+            'GRE' => (int) (Package::where('serie_cpe', $serie)->max('correlativo_cpe') ?? 0),
+            default => 0,
+        };
+    }
+
+    private function obtenerMaxNotaCreditoEnBd(string $serieNc): int
+    {
+        $patron = "{$serieNc}-";
+        $existentes = Ticket::where('nota_credito_numero', 'like', $patron . '%')
+            ->pluck('nota_credito_numero');
+
+        $max = 0;
+        foreach ($existentes as $doc) {
+            $sufijo = substr((string) $doc, strlen($patron));
+            if (ctype_digit($sufijo)) {
+                $max = max($max, (int) $sufijo);
+            }
+        }
+
+        return $max;
+    }
+
+    /**
+     * Obtiene y reserva el siguiente correlativo para Boleta o Factura.
+     * Usa bloqueo de BD en `cpe_series` para evitar duplicados y pérdida de secuencia.
      */
     private function getSiguienteCorrelativo(string $tipo): int
     {
-        return DB::transaction(function () use ($tipo) {
-            $serie = $tipo === 'BOLETA'
-                ? config('greenter.serie_boleta')
-                : config('greenter.serie_factura');
+        $esBoleta = $tipo === 'BOLETA';
+        $serie = $esBoleta
+            ? (string) config('greenter.serie_boleta', 'B001')
+            : (string) config('greenter.serie_factura', 'F001');
+        $pisoConfig = $esBoleta
+            ? (int) config('greenter.ultimo_correlativo_boleta', 0)
+            : (int) config('greenter.ultimo_correlativo_factura', 0);
 
-            $ultimo = Ticket::where('serie_cpe', $serie)
-                ->lockForUpdate()
-                ->max('correlativo_cpe');
+        $maxBd = (int) (Ticket::where('serie_cpe', $serie)->max('correlativo_cpe') ?? 0);
 
-            return ($ultimo ?? 0) + 1;
-        });
+        return $this->reservarSiguienteCorrelativo($esBoleta ? 'BOLETA' : 'FACTURA', $serie, $maxBd, $pisoConfig);
     }
 
     /**
@@ -293,6 +482,7 @@ class SunatGreenterService
 
     /**
      * Guarda XML firmado y CDR (.zip) en storage/app/cpe/ y extrae el DigestValue (hash).
+     * Si ya existe un CDR guardado para ese nombre base, no sobrescribe el XML con un intento fallido.
      */
     private function persistirArchivosCpe(string $nombreBase, ?string $xml, ?string $cdrZip = null): ?string
     {
@@ -303,8 +493,12 @@ class SunatGreenterService
 
         $hash = null;
         if ($xml !== null && $xml !== '') {
-            file_put_contents("{$dir}/{$nombreBase}.xml", $xml);
             $hash = (new XmlUtils())->getHashSign($xml) ?: null;
+            $cdrYaExiste = is_file("{$dir}/R-{$nombreBase}.zip");
+
+            if ($cdrZip !== null || !$cdrYaExiste) {
+                file_put_contents("{$dir}/{$nombreBase}.xml", $xml);
+            }
         }
 
         if ($cdrZip !== null && $cdrZip !== '') {
@@ -325,10 +519,11 @@ class SunatGreenterService
             : (string) config('greenter.serie_boleta');
 
         try {
+            // Validar certificado/See antes de consumir correlativo
+            $see = $this->getSee();
             $correlativo = $this->getSiguienteCorrelativo($tipoComprobante);
             $invoice = $this->buildInvoice($ticket, $tipoDoc, $serie, $correlativo);
 
-            $see = $this->getSee();
             $result = $see->send($invoice);
             $lastXml = $see->getFactory()->getLastXml();
 
@@ -725,23 +920,18 @@ class SunatGreenterService
     }
 
     /**
-     * Calcula el siguiente correlativo secuencial para una serie de Nota de Crédito (FC01 / BC01).
+     * Calcula y reserva el siguiente correlativo secuencial para una serie de Nota de Crédito (FC01 / BC01).
      */
-    private function getSiguienteCorrelativoNotaCredito(string $serieNc): int
+    private function getSiguienteCorrelativoNotaCredito(string $serieNc, bool $esFactura = true): int
     {
-        $patron = "{$serieNc}-";
-        $existentes = Ticket::where('nota_credito_numero', 'like', $patron . '%')
-            ->pluck('nota_credito_numero');
+        $tipo = $esFactura ? 'NC_FACTURA' : 'NC_BOLETA';
+        $pisoConfig = $esFactura
+            ? (int) config('greenter.ultimo_correlativo_nc_factura', 0)
+            : (int) config('greenter.ultimo_correlativo_nc_boleta', 0);
 
-        $max = 0;
-        foreach ($existentes as $doc) {
-            $sufijo = substr((string) $doc, strlen($patron));
-            if (ctype_digit($sufijo)) {
-                $max = max($max, (int) $sufijo);
-            }
-        }
+        $maxBd = $this->obtenerMaxNotaCreditoEnBd($serieNc);
 
-        return $max + 1;
+        return $this->reservarSiguienteCorrelativo($tipo, $serieNc, $maxBd, $pisoConfig);
     }
 
     /**
@@ -757,11 +947,11 @@ class SunatGreenterService
             : (string) config('greenter.serie_nc_boleta', 'BC01');
 
         try {
-            $correlativoNc = $this->getSiguienteCorrelativoNotaCredito($serieNc);
+            $see = $this->getSee();
+            $correlativoNc = $this->getSiguienteCorrelativoNotaCredito($serieNc, $esFactura);
             $note = $this->buildNotaCredito($ticket, $motivo, $serieNc, $correlativoNc);
             $numeroNc = $serieNc . '-' . str_pad((string) $correlativoNc, 8, '0', STR_PAD_LEFT);
 
-            $see = $this->getSee();
             $result = $see->send($note);
             $lastXml = $see->getFactory()->getLastXml();
 

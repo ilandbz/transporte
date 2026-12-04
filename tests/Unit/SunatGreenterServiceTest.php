@@ -2,8 +2,15 @@
 
 namespace Tests\Unit;
 
+use App\Models\CpeError;
+use App\Models\CpeSerie;
+use App\Models\Lugar;
 use App\Models\Ticket;
+use App\Models\User;
+use App\Services\ClienteService;
 use App\Services\SunatGreenterService;
+use App\Services\TicketService;
+use Illuminate\Support\Str;
 use Greenter\Model\Response\BillResult;
 use Greenter\Model\Response\CdrResponse;
 use Greenter\Model\Response\Error as SunatError;
@@ -291,5 +298,140 @@ class SunatGreenterServiceTest extends TestCase
         $this->assertSame('FC01-00000001', $res['nota_credito_numero']);
 
         Carbon::setTestNow();
+    }
+
+    public function test_emitir_factura_uses_cpe_series_and_env_floor_when_tickets_table_is_empty(): void
+    {
+        config([
+            'greenter.serie_factura'              => 'F001',
+            'greenter.ultimo_correlativo_factura' => 3,
+        ]);
+
+        $cdr = (new CdrResponse())
+            ->setCode('0')
+            ->setDescription('La Factura numero F001-4, ha sido aceptada')
+            ->setNotes([]);
+
+        $billResult = (new BillResult())
+            ->setSuccess(true)
+            ->setCdrResponse($cdr)
+            ->setCdrZip('');
+
+        $factoryMock = $this->createMock(\Greenter\Factory\FeFactory::class);
+        $factoryMock->method('getLastXml')->willReturn('');
+
+        $capturedCorrelativos = [];
+        $seeMock = $this->createMock(See::class);
+        $seeMock->method('send')
+            ->willReturnCallback(function (\Greenter\Model\Sale\Invoice $invoice) use (&$capturedCorrelativos, $billResult) {
+                $capturedCorrelativos[] = $invoice->getCorrelativo();
+                return $billResult;
+            });
+        $seeMock->method('getFactory')->willReturn($factoryMock);
+
+        $service = (new SunatGreenterService())->setSee($seeMock);
+        $ticket = new Ticket([
+            'tipo_documento'  => 'FACTURA',
+            'precio'          => 60.00,
+            'origen_tramo'    => 'LLATA',
+            'destino_tramo'   => 'HUACAYBAMBA',
+            'dni_pasajero'    => '20612505161',
+            'nombre_pasajero' => 'INSTTALE ENGENHARIA LTDA SUCURSAL PERU',
+            'emitido_en'      => Carbon::parse('2026-12-03 13:06:55', 'America/Lima'),
+        ]);
+
+        $res1 = $service->emitirFactura($ticket);
+        $res2 = $service->emitirFactura($ticket);
+
+        $this->assertTrue($res1['status']);
+        $this->assertSame(4, $res1['correlativo']);
+        $this->assertSame(5, $res2['correlativo']);
+        $this->assertSame(['4', '5'], $capturedCorrelativos);
+        $this->assertSame(5, CpeSerie::where('serie', 'F001')->value('ultimo_correlativo'));
+    }
+
+    public function test_sincronizar_series_detects_cdr_zips_and_never_regresses(): void
+    {
+        $tmpDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'cpe_sync_test_' . Str::random(8);
+        mkdir($tmpDir, 0755, true);
+        file_put_contents($tmpDir . DIRECTORY_SEPARATOR . 'R-20603371292-01-F001-1.zip', 'zip');
+        file_put_contents($tmpDir . DIRECTORY_SEPARATOR . 'R-20603371292-01-F001-3.zip', 'zip');
+        file_put_contents($tmpDir . DIRECTORY_SEPARATOR . 'R-20603371292-03-B001-1.zip', 'zip');
+        file_put_contents($tmpDir . DIRECTORY_SEPARATOR . '20603371292-01-F001-99.xml', 'xml_sin_cdr');
+
+        try {
+            $service = new SunatGreenterService();
+            $resumen = $service->sincronizarSeries([], $tmpDir);
+
+            $porTipo = collect($resumen)->keyBy('tipo');
+            $this->assertSame(3, $porTipo['FACTURA']['ultimo_correlativo']);
+            $this->assertSame(4, $porTipo['FACTURA']['proximo']);
+            $this->assertSame(1, $porTipo['BOLETA']['ultimo_correlativo']);
+            $this->assertSame(2, $porTipo['BOLETA']['proximo']);
+
+            // Intentar pasar un piso manual menor sin force no debe retroceder
+            $service->sincronizarSeries(['FACTURA' => 1], $tmpDir, false);
+            $this->assertSame(3, CpeSerie::where('serie', 'F001')->value('ultimo_correlativo'));
+
+            // Comando Artisan con opciones manuales hacia arriba
+            $this->artisan('sunat:sync-correlativos', ['--factura' => '5', '--boleta' => '2'])
+                ->assertSuccessful();
+            $this->assertSame(5, CpeSerie::where('serie', 'F001')->value('ultimo_correlativo'));
+            $this->assertSame(2, CpeSerie::where('serie', 'B001')->value('ultimo_correlativo'));
+        } finally {
+            foreach (glob($tmpDir . DIRECTORY_SEPARATOR . '*') ?: [] as $f) {
+                @unlink($f);
+            }
+            @rmdir($tmpDir);
+        }
+    }
+
+    public function test_ticket_service_records_cpe_error_and_populates_ruc_fields_when_sunat_fails(): void
+    {
+        $user = User::factory()->create(['role' => 'admin']);
+        $this->actingAs($user);
+
+        $origen = Lugar::create(['nombre' => 'LLATA', 'activo' => true]);
+        $destino = Lugar::create(['nombre' => 'HUACAYBAMBA', 'activo' => true]);
+
+        $greenterMock = $this->createMock(SunatGreenterService::class);
+        $greenterMock->expects($this->once())
+            ->method('emitirComprobante')
+            ->willReturn([
+                'status'      => false,
+                'serie'       => null,
+                'correlativo' => null,
+                'hash'        => null,
+                'cdr'         => null,
+                'descripcion' => null,
+                'error'       => '[1032] Comprobante anulado previamente',
+            ]);
+
+        $ticketService = new TicketService($greenterMock, app(ClienteService::class));
+
+        $ticket = $ticketService->create([
+            'uuid_local'              => (string) Str::uuid(),
+            'lugar_origen_id'         => $origen->id,
+            'lugar_destino_id'        => $destino->id,
+            'precio'                  => 60.00,
+            'dni_pasajero'            => '20612505161',
+            'nombre_pasajero'         => 'INSTTALE ENGENHARIA LTDA SUCURSAL PERU',
+            'metodo_pago'             => 'efectivo',
+            'tipo_documento'          => 'FACTURA',
+            'emitido_en'              => now()->toIso8601String(),
+            'emitido_en_contingencia' => false,
+        ]);
+
+        $this->assertSame('FACTURA', $ticket->tipo_documento);
+        $this->assertSame('20612505161', $ticket->documento_facturacion);
+        $this->assertSame('INSTTALE ENGENHARIA LTDA SUCURSAL PERU', $ticket->nombre_facturacion);
+        $this->assertFalse($ticket->sincronizado);
+        $this->assertNull($ticket->cdr_status);
+
+        $error = CpeError::where('documento_type', Ticket::class)
+            ->where('documento_id', $ticket->id)
+            ->first();
+        $this->assertNotNull($error);
+        $this->assertStringContainsString('1032', $error->error_mensaje);
     }
 }

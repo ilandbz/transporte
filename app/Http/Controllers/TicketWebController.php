@@ -116,6 +116,10 @@ class TicketWebController extends Controller
 
     public function destroy(Ticket $ticket)
     {
+        if (!empty($ticket->serie_cpe) || $ticket->cdr_status !== null) {
+            return back()->with('error', 'No se puede eliminar un comprobante electrónico emitido en SUNAT. Utilice la opción Anular.');
+        }
+
         if ($ticket->trip && $ticket->trip->estado !== 'abierto') {
             return back()->with('error', 'No se puede eliminar un ticket de un viaje en curso o finalizado.');
         }

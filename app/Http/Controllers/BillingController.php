@@ -1,6 +1,7 @@
 <?php
 namespace App\Http\Controllers;
 
+use App\Models\CpeError;
 use App\Models\Ticket;
 use App\Services\SunatGreenterService;
 use Illuminate\Http\Request;
@@ -55,6 +56,10 @@ class BillingController extends Controller
             return back()->with('error', 'No se puede reenviar a SUNAT un comprobante anulado.');
         }
 
+        if ($ticket->cdr_status === '0' && !empty($ticket->serie_cpe) && $ticket->correlativo_cpe !== null) {
+            return back()->with('error', "El comprobante {$ticket->numero_completo} ya fue aceptado por SUNAT.");
+        }
+
         if ($ticket->tipo_documento === 'TICKET_INTERNO') {
             $ticket->update(['tipo_documento' => 'BOLETA']);
         }
@@ -71,8 +76,33 @@ class BillingController extends Controller
                 'sincronizado'    => true,
                 'sincronizado_en' => now(),
             ]);
+
+            CpeError::where('documento_type', Ticket::class)
+                ->where('documento_id', $ticket->id)
+                ->where('resuelto', false)
+                ->update(['resuelto' => true]);
+
             return back()->with('success', "CPE {$resultado['serie']}-{$resultado['correlativo']} emitido correctamente.");
         }
+
+        if (!empty($resultado['serie']) && $resultado['correlativo'] !== null && $resultado['cdr'] !== null) {
+            $ticket->update([
+                'serie_cpe'       => $resultado['serie'],
+                'correlativo_cpe' => $resultado['correlativo'],
+                'hash_cpe'        => $resultado['hash'] ?? null,
+                'cdr_status'      => $resultado['cdr'],
+                'cdr_descripcion' => $resultado['descripcion'] ?? $resultado['error'] ?? null,
+            ]);
+        }
+
+        CpeError::create([
+            'documento_type'  => Ticket::class,
+            'documento_id'    => $ticket->id,
+            'error_mensaje'   => (string) ($resultado['error'] ?? 'Error desconocido'),
+            'payload_enviado' => $resultado,
+            'intentos'        => 1,
+            'ultimo_intento'  => now(),
+        ]);
 
         return back()->with('error', 'Error al emitir: ' . ($resultado['error'] ?? 'Error desconocido'));
     }

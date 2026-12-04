@@ -24,6 +24,9 @@ class ClienteService
         $cliente = Client::where('documento', $documento)->first();
         if ($cliente) {
             $cambios = [];
+            if (empty($cliente->tipo_documento)) {
+                $cambios['tipo_documento'] = strlen($documento) === 11 ? 'RUC' : 'DNI';
+            }
             if (empty($cliente->nombre) && !empty($nombre)) {
                 $cambios['nombre'] = $nombre;
             }
