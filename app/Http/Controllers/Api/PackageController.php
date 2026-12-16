@@ -66,6 +66,7 @@ class PackageController extends Controller
             'precio'                 => 'required|numeric|min:0',
             'estado_pago'            => 'required|in:pagado,por_cobrar',
             'vehicle_id'             => 'nullable|exists:vehicles,id',
+            'tipo_documento'         => 'nullable|in:BOLETA,FACTURA,TICKET_INTERNO',
             'emitido_en'             => 'required|date',
         ]);
 
@@ -105,7 +106,7 @@ class PackageController extends Controller
             'qr_code'                 => hash('sha256', $validated['uuid_local']),
             'sincronizado'            => false,
             'emitido_en_contingencia' => false,
-            'tipo_documento'          => 'TICKET_INTERNO',
+            'tipo_documento'          => $validated['tipo_documento'] ?? 'TICKET_INTERNO',
             'emitido_en'              => $validated['emitido_en'],
         ]);
 
