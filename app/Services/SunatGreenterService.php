@@ -619,7 +619,7 @@ class SunatGreenterService
     /**
      * Emite automáticamente Boleta o Factura según $ticket->tipo_documento.
      */
-    public function emitirComprobante(Ticket $ticket): array
+    public function emitirComprobante(Ticket|Package $ticket): array
     {
         return $ticket->tipo_documento === 'FACTURA'
             ? $this->emitirFactura($ticket)
@@ -1201,7 +1201,7 @@ class SunatGreenterService
      *
      * @return array<string, mixed>
      */
-    public function anularComprobante(Ticket $ticket, string $motivo): array
+    public function anularComprobante(Ticket|Package $ticket, string $motivo): array
     {
         if ($this->debeUsarNotaCredito($ticket)) {
             return $this->emitirNotaCreditoAnulacion($ticket, $motivo);

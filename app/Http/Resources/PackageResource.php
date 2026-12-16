@@ -25,6 +25,11 @@ class PackageResource extends JsonResource
             'anulado_en'          => $this->anulado_en?->copy()->setTimezone('America/Lima')->toIso8601String(),
             'qr_code'             => $this->qr_code,
             'tipo_documento'      => $this->tipo_documento ?? 'TICKET_INTERNO',
+            'serie_cpe'           => $this->serie_cpe,
+            'correlativo_cpe'     => $this->correlativo_cpe,
+            'numero_completo'     => $this->numero_completo,
+            'estado_sunat'        => $this->estado_sunat,
+            'hash_cpe'            => $this->hash_cpe,
             'sincronizado'        => $this->sincronizado,
             'emitido_en'          => $this->emitido_en?->toISOString(),
         ];

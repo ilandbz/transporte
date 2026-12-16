@@ -12,7 +12,9 @@ use App\Models\User;
 use App\Services\AdminDashboardService;
 use App\Services\ClienteService;
 use App\Services\PackageService;
+use App\Services\SunatGreenterService;
 use Barryvdh\DomPDF\Facade\Pdf;
+use Carbon\Carbon;
 use DomainException;
 use Endroid\QrCode\QrCode;
 use Endroid\QrCode\Writer\PngWriter;
@@ -27,6 +29,7 @@ class PackageController extends Controller
         private ClienteService $clienteService,
         private AdminDashboardService $dashboardService,
         private PackageService $packageService,
+        private SunatGreenterService $greenter,
     ) {}
 
     // GET /api/v1/packages?mine=1&fecha=YYYY-MM-DD&desde=...&hasta=...&estado=...&limit=50 — Historial de encomiendas
@@ -70,9 +73,34 @@ class PackageController extends Controller
             'emitido_en'             => 'required|date',
         ]);
 
+        $tipoDoc = $validated['tipo_documento'] ?? 'TICKET_INTERNO';
+        $remitenteDoc = isset($validated['remitente_documento']) ? trim((string) $validated['remitente_documento']) : null;
+        $remitenteNom = isset($validated['remitente_nombre']) ? trim((string) $validated['remitente_nombre']) : null;
+
+        // Validar fecha de emisión (zona America/Lima: no futura ni > 3 días atrás)
+        $ahoraLima = Carbon::now('America/Lima');
+        $fechaEmision = Carbon::parse($validated['emitido_en'], 'America/Lima');
+        if ($fechaEmision->greaterThan($ahoraLima->copy()->addMinutes(5))) {
+            return response()->json(['error' => 'La fecha de emisión no puede ser futura.'], 422);
+        }
+        if ($fechaEmision->startOfDay()->lt($ahoraLima->copy()->startOfDay()->subDays(3))) {
+            return response()->json(['error' => 'La fecha de emisión no puede ser mayor a 3 días calendario atrás (regla SUNAT).'], 422);
+        }
+
+        if ($tipoDoc === 'FACTURA') {
+            if (!$remitenteDoc || !preg_match('/^\d{11}$/', $remitenteDoc)) {
+                return response()->json(['error' => 'Para emitir FACTURA el documento del remitente debe ser un RUC válido de 11 dígitos.'], 422);
+            }
+            if (!$remitenteNom) {
+                return response()->json(['error' => 'Para emitir FACTURA el nombre o razón social del remitente es obligatorio.'], 422);
+            }
+        } elseif ($tipoDoc === 'BOLETA' && $remitenteDoc && !preg_match('/^\d{8}$/', $remitenteDoc)) {
+            return response()->json(['error' => 'Para emitir BOLETA el documento del remitente debe ser un DNI válido de 8 dígitos.'], 422);
+        }
+
         $clienteRemitente = $this->clienteService->resolver(
-            $validated['remitente_documento'] ?? null,
-            $validated['remitente_nombre'] ?? null,
+            $remitenteDoc ?: null,
+            $remitenteNom ?: null,
         );
         $clienteDestinatario = $this->clienteService->resolver(
             $validated['destinatario_documento'] ?? null,
@@ -106,11 +134,40 @@ class PackageController extends Controller
             'qr_code'                 => hash('sha256', $validated['uuid_local']),
             'sincronizado'            => false,
             'emitido_en_contingencia' => false,
-            'tipo_documento'          => $validated['tipo_documento'] ?? 'TICKET_INTERNO',
+            'tipo_documento'          => $tipoDoc,
+            'documento_facturacion'   => in_array($tipoDoc, ['BOLETA', 'FACTURA'], true) ? ($clienteRemitente?->documento ?? $remitenteDoc) : null,
+            'nombre_facturacion'      => in_array($tipoDoc, ['BOLETA', 'FACTURA'], true) ? ($clienteRemitente?->nombre ?? $remitenteNom) : null,
             'emitido_en'              => $validated['emitido_en'],
         ]);
 
-        return response()->json(new PackageResource($package), 201);
+        if (in_array($package->tipo_documento, ['BOLETA', 'FACTURA'], true) && !$package->emitido_en_contingencia) {
+            try {
+                $res = $this->greenter->emitirComprobante($package);
+                if (!empty($res['status'])) {
+                    $package->update([
+                        'serie_cpe'       => $res['serie'] ?? null,
+                        'correlativo_cpe' => $res['correlativo'] ?? null,
+                        'hash_cpe'        => $res['hash'] ?? null,
+                        'cdr_status'      => $res['cdr'] ?? null,
+                        'cdr_descripcion' => $res['descripcion'] ?? null,
+                        'sincronizado'    => true,
+                        'sincronizado_en' => now(),
+                    ]);
+                } elseif (!empty($res['serie']) && ($res['correlativo'] ?? null) !== null && ($res['cdr'] ?? null) !== null) {
+                    $package->update([
+                        'serie_cpe'       => $res['serie'],
+                        'correlativo_cpe' => $res['correlativo'],
+                        'hash_cpe'        => $res['hash'] ?? null,
+                        'cdr_status'      => $res['cdr'],
+                        'cdr_descripcion' => $res['descripcion'] ?? $res['error'] ?? null,
+                    ]);
+                }
+            } catch (\Throwable $e) {
+                // Se mantiene sincronizado = false para reintento posterior
+            }
+        }
+
+        return response()->json(new PackageResource($package->fresh()), 201);
     }
 
     // GET /api/v1/packages/{package}/qr

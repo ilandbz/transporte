@@ -1,5 +1,11 @@
 @php
     $codigo = 'ENC-' . str_pad((string) $package->id, 6, '0', STR_PAD_LEFT);
+    $tituloDoc = match ($package->tipo_documento) {
+        'FACTURA' => 'FACTURA ELECTRÓNICA',
+        'BOLETA'  => 'BOLETA DE VENTA ELECTRÓNICA',
+        default   => 'GUÍA DE ENCOMIENDA',
+    };
+    $numeroDoc = $package->numero_completo ?: $codigo;
     $precio = round((float) $package->precio, 2);
     $estadoPago = $package->estado_pago === 'pagado' ? 'PAGADO' : 'POR COBRAR';
 
@@ -18,7 +24,7 @@
 <html lang="es">
 <head>
     <meta charset="UTF-8">
-    <title>GUÍA DE ENCOMIENDA {{ $codigo }}</title>
+    <title>{{ $tituloDoc }} {{ $numeroDoc }}</title>
     <style>
         @page {
             margin: 0;
@@ -179,8 +185,8 @@
         </div>
 
         <div class="doc-box">
-            <p class="doc-title">GUÍA DE ENCOMIENDA</p>
-            <p class="doc-number">{{ $codigo }}</p>
+            <p class="doc-title">{{ $tituloDoc }}</p>
+            <p class="doc-number">{{ $numeroDoc }}</p>
         </div>
 
         <table class="info">

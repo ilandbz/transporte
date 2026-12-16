@@ -38,6 +38,14 @@ class Package extends Model
         'estado_pago',
         'entregado_en',
         'tipo_documento',
+        'documento_facturacion',
+        'nombre_facturacion',
+        'serie_cpe',
+        'correlativo_cpe',
+        'hash_cpe',
+        'cdr_status',
+        'cdr_descripcion',
+        'estado_sunat',
         'sincronizado',
         'emitido_en_contingencia',
         'emitido_en',
@@ -54,7 +62,17 @@ class Package extends Model
         'sincronizado_en'         => 'datetime',
         'entregado_en'            => 'datetime',
         'anulado_en'              => 'datetime',
+        'correlativo_cpe'         => 'integer',
     ];
+
+    public function getNumeroCompletoAttribute(): ?string
+    {
+        if (!$this->serie_cpe || $this->correlativo_cpe === null) {
+            return null;
+        }
+
+        return $this->serie_cpe . '-' . str_pad((string) $this->correlativo_cpe, 8, '0', STR_PAD_LEFT);
+    }
 
     public function trip(): BelongsTo
     {
