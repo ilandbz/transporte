@@ -163,7 +163,7 @@ class PackageController extends Controller
                     ]);
                 }
             } catch (\Throwable $e) {
-                // Se mantiene sincronizado = false para reintento posterior
+                \Illuminate\Support\Facades\Log::error("Api\\PackageController::store CPE error (Package #{$package->id}): " . $e->getMessage());
             }
         }
 

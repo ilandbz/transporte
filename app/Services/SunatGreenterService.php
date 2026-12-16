@@ -387,11 +387,14 @@ class SunatGreenterService
      *
      * @return array{tipo: string, numero: string, nombre: string}
      */
-    private function resolverCliente(Ticket $ticket, string $tipoDoc): array
+    private function resolverCliente(Ticket|Package $ticket, string $tipoDoc): array
     {
+        $docFallback = $ticket instanceof Package ? $ticket->remitente_dni : $ticket->dni_pasajero;
+        $nombreFallback = $ticket instanceof Package ? $ticket->remitente_nombre : $ticket->nombre_pasajero;
+
         if ($tipoDoc === '01') {
-            $doc = trim((string) ($ticket->documento_facturacion ?: $ticket->dni_pasajero ?: ''));
-            $nombre = trim((string) ($ticket->nombre_facturacion ?: $ticket->nombre_pasajero ?: ''));
+            $doc = trim((string) ($ticket->documento_facturacion ?: $docFallback ?: ''));
+            $nombre = trim((string) ($ticket->nombre_facturacion ?: $nombreFallback ?: ''));
 
             return [
                 'tipo'   => '6', // RUC
@@ -400,8 +403,8 @@ class SunatGreenterService
             ];
         }
 
-        $doc = trim((string) ($ticket->documento_facturacion ?: $ticket->dni_pasajero ?: ''));
-        $nombre = trim((string) ($ticket->nombre_facturacion ?: $ticket->nombre_pasajero ?: 'CLIENTES VARIOS'));
+        $doc = trim((string) ($ticket->documento_facturacion ?: $docFallback ?: ''));
+        $nombre = trim((string) ($ticket->nombre_facturacion ?: $nombreFallback ?: 'CLIENTES VARIOS'));
 
         if (preg_match('/^\d{11}$/', $doc)) {
             $tipDoc = '6';
@@ -424,7 +427,7 @@ class SunatGreenterService
     /**
      * Construye el objeto Invoice UBL 2.1 para Boleta (03) o Factura (01).
      */
-    public function buildInvoice(Ticket $ticket, string $tipoDoc, string $serie, int $correlativo): Invoice
+    public function buildInvoice(Ticket|Package $ticket, string $tipoDoc, string $serie, int $correlativo): Invoice
     {
         $precio = round((float) $ticket->precio, 2);
         $exonerado = $this->esExonerado();
@@ -450,7 +453,7 @@ class SunatGreenterService
         $descripcion = $this->construirDescripcionServicio($ticket);
 
         $detail = (new SaleDetail())
-            ->setCodProducto('PASAJE')
+            ->setCodProducto($ticket instanceof Package ? 'ENCOMIENDA' : 'PASAJE')
             ->setUnidad('ZZ')               // ZZ = Servicio
             ->setCantidad(1)
             ->setDescripcion($descripcion)
@@ -506,8 +509,21 @@ class SunatGreenterService
     /**
      * Construye la descripción del servicio de transporte para el detalle del CPE.
      */
-    private function construirDescripcionServicio(Ticket $ticket): string
+    private function construirDescripcionServicio(Ticket|Package $ticket): string
     {
+        if ($ticket instanceof Package) {
+            $origen = $ticket->lugarOrigen?->nombre;
+            $destino = $ticket->lugarDestino?->nombre;
+            $tramo = trim("{$origen} - {$destino}", ' -');
+
+            return implode(' | ', array_filter([
+                'SERVICIO DE TRANSPORTE DE ENCOMIENDA',
+                $tramo !== '' ? $tramo : null,
+                $ticket->descripcion ?: null,
+                $ticket->cantidad_bultos ? "BULTOS: {$ticket->cantidad_bultos}" : null,
+            ]));
+        }
+
         return $ticket->concepto ?: implode(' | ', array_filter([
             'SERVICIO DE TRANSPORTE DE PASAJEROS',
             trim("{$ticket->origen_tramo} - {$ticket->destino_tramo}", ' -'),
@@ -549,7 +565,7 @@ class SunatGreenterService
     /**
      * Envía un Invoice (Boleta o Factura) a SUNAT y retorna resultado estructurado.
      */
-    private function enviarInvoice(Ticket $ticket, string $tipoComprobante): array
+    private function enviarInvoice(Ticket|Package $ticket, string $tipoComprobante): array
     {
         $tipoDoc = $tipoComprobante === 'FACTURA' ? '01' : '03';
         $serie = $tipoComprobante === 'FACTURA'
@@ -629,7 +645,7 @@ class SunatGreenterService
     /**
      * Emite una Boleta de Venta Electrónica (03) para un pasaje.
      */
-    public function emitirBoleta(Ticket $ticket): array
+    public function emitirBoleta(Ticket|Package $ticket): array
     {
         return $this->enviarInvoice($ticket, 'BOLETA');
     }
@@ -637,7 +653,7 @@ class SunatGreenterService
     /**
      * Emite una Factura Electrónica (01) para un cliente con RUC.
      */
-    public function emitirFactura(Ticket $ticket): array
+    public function emitirFactura(Ticket|Package $ticket): array
     {
         return $this->enviarInvoice($ticket, 'FACTURA');
     }
@@ -888,7 +904,7 @@ class SunatGreenterService
             ->setRznSocial($clienteData['nombre']);
 
         $detail = (new SaleDetail())
-            ->setCodProducto('PASAJE')
+            ->setCodProducto($ticket instanceof Package ? 'ENCOMIENDA' : 'PASAJE')
             ->setUnidad('ZZ')
             ->setCantidad(1)
             ->setDescripcion($this->construirDescripcionServicio($ticket))
