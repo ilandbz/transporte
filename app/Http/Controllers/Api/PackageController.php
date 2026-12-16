@@ -12,10 +12,14 @@ use App\Models\User;
 use App\Services\AdminDashboardService;
 use App\Services\ClienteService;
 use App\Services\PackageService;
+use Barryvdh\DomPDF\Facade\Pdf;
 use DomainException;
+use Endroid\QrCode\QrCode;
+use Endroid\QrCode\Writer\PngWriter;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Http\Request;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Response;
 
 class PackageController extends Controller
 {
@@ -118,6 +122,51 @@ class PackageController extends Controller
             'remitente'   => $package->remitente_nombre,
             'destinatario' => $package->destinatario_nombre,
         ]);
+    }
+
+    // GET /api/v1/packages/{package}/pdf — Guía/comprobante de encomienda descargable
+    public function pdf(Package $package): Response
+    {
+        $package->loadMissing(['lugarOrigen', 'lugarDestino', 'vehicle']);
+
+        $qrCode = new QrCode($package->qr_code ?: $package->uuid_local);
+        $writer = new PngWriter();
+        $qrBase64 = 'data:image/png;base64,' . base64_encode($writer->write($qrCode)->getString());
+
+        $logoPath = public_path('images/logo-shinhua.jpg');
+        $logoBase64 = is_file($logoPath)
+            ? 'data:image/jpeg;base64,' . base64_encode(file_get_contents($logoPath))
+            : null;
+
+        $empresa = [
+            'nombre'       => config('transporte.empresa.nombre', 'TRANSPORTES SHINHUA'),
+            'razon_social' => config('transporte.empresa.razon_social', config('greenter.razon_social', 'ASOCIACION DE TRANSPORTISTAS SHINHUA DE PUÑOS')),
+            'ruc'          => config('transporte.empresa.ruc', config('greenter.ruc', '20603371292')),
+            'direccion'    => config('transporte.empresa.direccion', 'Jr. Huánuco S/N, Puños - Huamalíes'),
+        ];
+
+        $baseHeight = 400;
+        if ($package->peso_kg !== null) {
+            $baseHeight += 14;
+        }
+        if ($package->descripcion && mb_strlen($package->descripcion) > 40) {
+            $baseHeight += 24;
+        }
+        if ($package->remitente_telefono || $package->destinatario_telefono) {
+            $baseHeight += 14;
+        }
+
+        $pdf = Pdf::loadView('pdf.package', [
+            'package'    => $package,
+            'qrBase64'   => $qrBase64,
+            'logoBase64' => $logoBase64,
+            'empresa'    => $empresa,
+        ])->setPaper([0, 0, 226.77, $baseHeight], 'portrait'); // 80mm de ancho
+
+        $codigo = 'ENC-' . str_pad((string) $package->id, 6, '0', STR_PAD_LEFT);
+        $nombre = 'encomienda-' . $codigo . '.pdf';
+
+        return $pdf->stream($nombre);
     }
 
     // PATCH /api/v1/packages/{package}/deliver

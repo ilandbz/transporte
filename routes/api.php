@@ -98,6 +98,7 @@ Route::prefix('v1')->middleware('auth:sanctum')->group(function () {
     Route::get('packages', [PackageController::class, 'index']);
     Route::post('packages', [PackageController::class, 'store']);
     Route::get('packages/{package}/qr', [PackageController::class, 'qr']);
+    Route::get('packages/{package}/pdf', [PackageController::class, 'pdf']);
     Route::patch('packages/{package}/deliver', [PackageController::class, 'deliver']);
     Route::patch('packages/{package}', [PackageController::class, 'update']);
     Route::patch('packages/{package}/anular', [PackageController::class, 'anular']);
