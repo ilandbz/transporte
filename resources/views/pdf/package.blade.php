@@ -5,7 +5,10 @@
         'BOLETA'  => 'BOLETA DE VENTA ELECTRÓNICA',
         default   => 'GUÍA DE ENCOMIENDA',
     };
-    $numeroDoc = $package->numero_completo ?: $codigo;
+    $esCpe = in_array($package->tipo_documento, ['FACTURA', 'BOLETA'], true);
+    $numeroDoc = $esCpe
+        ? ($package->numero_completo ?: 'PENDIENTE DE SERIE')
+        : $codigo;
     $precio = round((float) $package->precio, 2);
     $estadoPago = $package->estado_pago === 'pagado' ? 'PAGADO' : 'POR COBRAR';
 
@@ -190,6 +193,12 @@
         </div>
 
         <table class="info">
+            @if($esCpe)
+            <tr>
+                <td class="label">Guía Ref.:</td>
+                <td class="val">{{ $codigo }}</td>
+            </tr>
+            @endif
             <tr>
                 <td class="label">Fecha:</td>
                 <td class="val">{{ $fechaEmision }}</td>

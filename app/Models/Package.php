@@ -74,6 +74,11 @@ class Package extends Model
         return $this->serie_cpe . '-' . str_pad((string) $this->correlativo_cpe, 8, '0', STR_PAD_LEFT);
     }
 
+    public function getConceptoAttribute(): ?string
+    {
+        return $this->descripcion ? 'Encomienda: ' . $this->descripcion : null;
+    }
+
     public function trip(): BelongsTo
     {
         return $this->belongsTo(Trip::class);
