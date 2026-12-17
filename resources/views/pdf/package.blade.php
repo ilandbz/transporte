@@ -127,6 +127,15 @@
             color: #111827;
             word-break: break-word;
         }
+        .service-sub {
+            font-size: 7.5px;
+            color: #475569;
+        }
+        .route-title {
+            font-weight: bold;
+            color: #0F172A;
+            font-size: 8.8px;
+        }
         .totals-box {
             background-color: #F3F4F6;
             border-radius: 4px;
@@ -255,7 +264,11 @@
         <table class="info">
             <tr>
                 <td class="label">Descripción:</td>
-                <td class="val">{{ $package->descripcion }}</td>
+                <td class="val">
+                    <div class="service-sub">SERVICIO DE TRANSPORTE</div>
+                    <div class="route-title">{{ $origen }} - {{ $destino }}</div>
+                    <div>{{ $package->descripcion }}</div>
+                </td>
             </tr>
             <tr>
                 <td class="label">Bultos:</td>
