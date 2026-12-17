@@ -785,7 +785,7 @@ class SunatGreenterService
      * días calendario para Comunicación de Baja (RA) / Resumen Diario (RC) y debe
      * anularse mediante Nota de Crédito Electrónica (tipo 07, motivo 01).
      */
-    public function debeUsarNotaCredito(Ticket $ticket, ?Carbon $ahoraLima = null): bool
+    public function debeUsarNotaCredito(Ticket|Package $ticket, ?Carbon $ahoraLima = null): bool
     {
         $hoyLima = ($ahoraLima ?? Carbon::now(self::TZ_PERU))->copy()->setTimezone(self::TZ_PERU)->startOfDay();
         $fechaEmisionLima = ($ticket->emitido_en ?? $ticket->created_at ?? $hoyLima)
@@ -803,7 +803,7 @@ class SunatGreenterService
      * Construye el objeto Voided (Comunicación de Baja RA) para una Factura (01).
      */
     public function buildVoided(
-        Ticket $ticket,
+        Ticket|Package $ticket,
         string $motivo,
         string $correlativoDiario,
         ?\DateTimeInterface $fecComunicacion = null,
@@ -832,7 +832,7 @@ class SunatGreenterService
      * Construye el objeto Summary (Resumen Diario RC con estado 3 = Anulado) para una Boleta (03).
      */
     public function buildSummaryBaja(
-        Ticket $ticket,
+        Ticket|Package $ticket,
         string $correlativoDiario,
         ?\DateTimeInterface $fecResumen = null,
     ): Summary {
@@ -875,7 +875,7 @@ class SunatGreenterService
      * Construye el objeto Note (Nota de Crédito Electrónica tipo 07, motivo 01 "Anulación de la operación").
      */
     public function buildNotaCredito(
-        Ticket $ticket,
+        Ticket|Package $ticket,
         string $motivo,
         string $serieNc,
         int $correlativoNc,
@@ -1095,7 +1095,7 @@ class SunatGreenterService
      *
      * @return array<string, mixed>
      */
-    public function emitirNotaCreditoAnulacion(Ticket $ticket, string $motivo): array
+    public function emitirNotaCreditoAnulacion(Ticket|Package $ticket, string $motivo): array
     {
         $esFactura = $ticket->tipo_documento === 'FACTURA';
         $serieNc = $esFactura
